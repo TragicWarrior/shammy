@@ -128,7 +128,8 @@ Popup {
                              name: s.name,
                              command: s.command,
                              args: s.args,
-                             enabled: s.enabled
+                             enabled: s.enabled,
+                             savedName: s.savedName
                          })
         }
         mcp.applyServerSnapshot(servers)
@@ -1011,6 +1012,10 @@ Popup {
                                 required property string state
                                 required property int toolCount
                                 required property string error
+                                required property string savedName
+                                // Name, command, and args are a draft until Save.
+                                // Restart still talks to the server under savedName.
+                                property bool editing: false
                                 Layout.fillWidth: true
                                 Layout.leftMargin: 24
                                 Layout.rightMargin: 24
@@ -1022,6 +1027,7 @@ Popup {
                                     x: 12
                                     y: 8
                                     width: parent.width - 24
+                                    spacing: 6
                                     RowLayout {
                                         Layout.fillWidth: true
                                         Switch {
@@ -1030,13 +1036,76 @@ Popup {
                                         }
                                         ColumnLayout {
                                             Layout.fillWidth: true
-                                            Text { text: name + (state.length ? ("  ·  " + state) : ""); color: Theme.text }
-                                            Text { text: command + (args.length ? (" " + args) : ""); color: Theme.muted; font.pixelSize: 11; wrapMode: Text.Wrap; Layout.fillWidth: true }
-                                            Text { visible: error.length > 0; text: error; color: Theme.danger; font.pixelSize: 11; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                            Text {
+                                                visible: !editing
+                                                text: name + (state.length ? ("  ·  " + state) : "")
+                                                color: Theme.text
+                                            }
+                                            Text {
+                                                visible: !editing
+                                                text: command + (args.length ? (" " + args) : "")
+                                                color: Theme.muted
+                                                font.pixelSize: 11
+                                                wrapMode: Text.Wrap
+                                                Layout.fillWidth: true
+                                            }
+                                            Text {
+                                                visible: error.length > 0
+                                                text: error
+                                                color: Theme.danger
+                                                font.pixelSize: 11
+                                                wrapMode: Text.Wrap
+                                                Layout.fillWidth: true
+                                            }
                                         }
                                         Text { text: toolCount + " tools"; color: Theme.muted }
-                                        Button { text: "Restart"; onClicked: mcp.restart(name) }
+                                        Button {
+                                            text: editing ? "Done" : "Edit"
+                                            onClicked: {
+                                                if (!editing) {
+                                                    nameField.text = name
+                                                    cmdField.text = command
+                                                    argsField.text = args
+                                                }
+                                                editing = !editing
+                                            }
+                                        }
+                                        Button {
+                                            text: "Restart"
+                                            // A row added in this draft is not running yet.
+                                            enabled: state.length > 0
+                                            onClicked: mcp.restart(savedName.length ? savedName : name)
+                                        }
                                         Button { text: "Remove"; onClicked: draftMcp.remove(index) }
+                                    }
+                                    TextField {
+                                        id: nameField
+                                        visible: editing
+                                        Layout.fillWidth: true
+                                        placeholderText: "name"
+                                        onTextEdited: draftMcp.setProperty(index, "name", text)
+                                    }
+                                    TextField {
+                                        id: cmdField
+                                        visible: editing
+                                        Layout.fillWidth: true
+                                        placeholderText: "command"
+                                        onTextEdited: draftMcp.setProperty(index, "command", text)
+                                    }
+                                    TextField {
+                                        id: argsField
+                                        visible: editing
+                                        Layout.fillWidth: true
+                                        placeholderText: "args"
+                                        onTextEdited: draftMcp.setProperty(index, "args", text)
+                                    }
+                                    Text {
+                                        visible: editing
+                                        text: "Applies when you save. Restart uses the saved server."
+                                        color: Theme.muted
+                                        font.pixelSize: 11
+                                        wrapMode: Text.Wrap
+                                        Layout.fillWidth: true
                                     }
                                 }
                             }
@@ -1059,14 +1128,20 @@ Popup {
                             Button {
                                 text: "Add"
                                 onClicked: {
+                                    const addedName = mcpName.text.length ? mcpName.text : "server"
+                                    for (let i = 0; i < draftMcp.count; ++i) {
+                                        if (draftMcp.get(i).name === addedName)
+                                            return
+                                    }
                                     draftMcp.append({
-                                                        name: mcpName.text.length ? mcpName.text : "server",
+                                                        name: addedName,
                                                         command: mcpCmd.text,
                                                         args: mcpArgs.text,
                                                         enabled: true,
                                                         state: "",
                                                         toolCount: 0,
-                                                        error: ""
+                                                        error: "",
+                                                        savedName: addedName
                                                     })
                                     mcpName.text = ""
                                     mcpCmd.text = ""

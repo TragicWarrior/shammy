@@ -18,6 +18,14 @@ shammy_test(test_openai_request)
 shammy_test(test_compactor)
 shammy_test(test_model_caps)
 shammy_test(test_mcp_config)
+add_executable(test_mcp_snapshot test_mcp_snapshot.cpp
+    ${CMAKE_SOURCE_DIR}/src/controllers/McpController.cpp
+    ${CMAKE_SOURCE_DIR}/src/models/SimpleListModels.h)
+target_link_libraries(test_mcp_snapshot PRIVATE
+    shammy_core Qt6::Test Qt6::Network Qt6::Sql)
+target_include_directories(test_mcp_snapshot PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME test_mcp_snapshot COMMAND test_mcp_snapshot)
+add_dependencies(tests test_mcp_snapshot)
 shammy_test(test_websearch)
 shammy_test(test_reply)
 shammy_test(test_toolcall_xml)
