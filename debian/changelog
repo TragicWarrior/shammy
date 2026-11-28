@@ -1,3 +1,11 @@
+shammy (0.15.6-1) unstable; urgency=medium
+
+  * Settings can edit an existing MCP server. Edit opens the name,
+    command, and arguments; they apply when you save. Restart still
+    uses the saved server.
+
+ -- Bryan Christ <bryan.christ@gmail.com>  Fri, 27 Nov 2026 21:06:24 -0600
+
 shammy (0.15.5-1) unstable; urgency=medium
 
   * Startup no longer prints a TypeError from the artifact viewer or a
