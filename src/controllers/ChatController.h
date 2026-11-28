@@ -440,6 +440,10 @@ private:
     QString m_thinkingMode;
     int m_contextUsed = 0;
     int m_promptTokensEst = 0;
+    // Last total the server reported for m_serverUsageConv. -1 means the
+    // character estimate is all we have (a chat just opened, or just compacted).
+    int m_serverUsage = -1;
+    QString m_serverUsageConv;
     bool m_compacting = false;
     bool m_autoCompact = false;
     bool m_suppressAutoCompact = false;

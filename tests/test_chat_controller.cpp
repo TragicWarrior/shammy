@@ -54,6 +54,11 @@ public:
         QString text;
         QString tool;
         QString args = QStringLiteral("{}");
+        // When either is set, the stream's last event carries a usage object.
+        int usagePrompt = 0;
+        int usageCompletion = 0;
+        // Empty means "stop" on a one-shot reply.
+        QString finishReason;
     };
     using Handler = std::function<Reply(int index, const QJsonObject &body)>;
     // What GET /models lists.
@@ -235,8 +240,11 @@ private:
         {
             const QJsonObject msg{{QStringLiteral("role"), QStringLiteral("assistant")},
                                   {QStringLiteral("content"), r.text}};
+            const QString reason = r.finishReason.isEmpty() ? QStringLiteral("stop") : r.finishReason;
             const QJsonObject o{
-                {QStringLiteral("choices"), QJsonArray{QJsonObject{{QStringLiteral("message"), msg}}}}};
+                {QStringLiteral("choices"),
+                 QJsonArray{QJsonObject{{QStringLiteral("message"), msg},
+                                        {QStringLiteral("finish_reason"), reason}}}}};
             send(s, QStringLiteral("application/json"), QJsonDocument(o).toJson(QJsonDocument::Compact));
             return;
         }
@@ -260,9 +268,17 @@ private:
                          QJsonArray{QJsonObject{{QStringLiteral("delta"),
                                                  QJsonObject{{QStringLiteral("content"), r.text}}}}}}});
         }
-        out += sse({{QStringLiteral("choices"),
-                     QJsonArray{QJsonObject{{QStringLiteral("delta"), QJsonObject{}},
-                                            {QStringLiteral("finish_reason"), finish}}}}});
+        QJsonObject tail{{QStringLiteral("choices"),
+                          QJsonArray{QJsonObject{{QStringLiteral("delta"), QJsonObject{}},
+                                                 {QStringLiteral("finish_reason"), finish}}}}};
+        if (r.usagePrompt > 0 || r.usageCompletion > 0)
+        {
+            tail.insert(QStringLiteral("usage"),
+                        QJsonObject{{QStringLiteral("prompt_tokens"), r.usagePrompt},
+                                    {QStringLiteral("completion_tokens"), r.usageCompletion},
+                                    {QStringLiteral("total_tokens"), r.usagePrompt + r.usageCompletion}});
+        }
+        out += sse(tail);
         out += "data: [DONE]\n\n";
         send(s, QStringLiteral("text/event-stream"), out, false);
     }
@@ -1682,6 +1698,31 @@ private slots:
         QCOMPARE(stored.size(), 3);
         QCOMPARE(stored.at(0).role, QStringLiteral("system"));
         QCOMPARE(stored.at(1).content, QStringLiteral("edited question"));
+    }
+
+    void autoCompactUsesTheServersTokenCount()
+    {
+        // The transcript is a few words. The server's usage is what crosses
+        // the threshold; the character estimate would not.
+        Fixture f([](int, const QJsonObject &body)
+                  {
+                      if (!body.value(QStringLiteral("stream")).toBool(true))
+                          return FakeOpenAi::text(QStringLiteral("SUMMARY-OF-EARLIER"));
+                      FakeOpenAi::Reply r = FakeOpenAi::text(QStringLiteral("ok"));
+                      r.usagePrompt = 400;
+                      r.usageCompletion = 100;
+                      return r;
+                  });
+        QVERIFY(f.ok);
+        f.settings->setContextSize(512);
+        f.chat->newChat();
+        QVERIFY(f.say(QStringLiteral("one")));
+        QVERIFY(f.say(QStringLiteral("two")));
+        QVERIFY(f.say(QStringLiteral("three")));
+        QVERIFY(waitFor([&]() { return f.chat->compactStatus().startsWith(QLatin1String("Compacted")); }));
+        const auto stored = f.store.messages(f.chat->conversationId());
+        QCOMPARE(stored.at(0).role, QStringLiteral("system"));
+        QVERIFY(stored.at(0).content.contains(QLatin1String("SUMMARY-OF-EARLIER")));
     }
 
     // -- B3 (in the chat): a dying MCP server must not hang the tool round ------

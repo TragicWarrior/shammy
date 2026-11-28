@@ -660,6 +660,10 @@ void ChatController::onUsage(int promptTokens, int completionTokens, int totalTo
         return;
     }
     m_promptTokensEst = promptTokens;
+    // The server counted the prompt it actually saw, including the system
+    // prompt and tool schemas. The character estimate does not.
+    m_serverUsage = used;
+    m_serverUsageConv = m_genConvId.isEmpty() ? m_convId : m_genConvId;
     if (used != m_contextUsed)
     {
         m_contextUsed = used;
@@ -741,6 +745,8 @@ void ChatController::beginSession(bool priv)
     emit emptyHintChanged();
     loadArtifacts();
     m_suppressAutoCompact = false;
+    m_serverUsage = -1;
+    m_serverUsageConv.clear();
     setCompactStatus({});
     clearReplyQuote();
     refreshContextUsage();
@@ -823,6 +829,8 @@ void ChatController::openConversation(const QString &id)
     emit conversationChanged();
     loadArtifacts();
     m_suppressAutoCompact = false;
+    m_serverUsage = -1;
+    m_serverUsageConv.clear();
     setCompactStatus({});
     clearReplyQuote();
     // Switching into a chat starts with the preview pane closed rather than
@@ -2424,7 +2432,12 @@ void ChatController::onFinished(const QString &reason)
     emit emptyHintChanged();
     if (wasAttached)
     {
-        refreshContextUsage();
+        // A server total stands until the message set changes. Replacing it
+        // here with the character estimate made auto-compact fire late.
+        if (!(m_serverUsage >= 0 && m_serverUsageConv == m_convId))
+        {
+            refreshContextUsage();
+        }
         maybeAutoCompact();
     }
 }
@@ -3062,12 +3075,19 @@ void ChatController::maybeAutoCompact()
     {
         return;
     }
-    const int lim = contextLimit();
+    const qint64 lim = contextLimit();
     if (lim <= 0)
     {
         return;
     }
-    if (m_contextUsed * 100 < lim * m_settings->compactionThreshold())
+    qint64 used = m_contextUsed;
+    if (m_serverUsage >= 0 && m_serverUsageConv == m_convId)
+    {
+        used = m_serverUsage;
+    }
+    // 64-bit: a large window times the percent overflows a 32-bit int.
+    const qint64 mark = lim * m_settings->compactionThreshold();
+    if (used * 100 < mark)
     {
         return;
     }
@@ -3113,6 +3133,10 @@ void ChatController::startCompact(const QString &extra, bool automatic)
     ensureConversation();
     m_compactConvId = m_convId;
     m_usedBeforeCompact = m_contextUsed;
+    if (m_serverUsage >= 0 && m_serverUsageConv == m_convId)
+    {
+        m_usedBeforeCompact = m_serverUsage;
+    }
     m_autoCompact = automatic;
     m_compacting = true;
     emit compactingChanged();
@@ -3174,6 +3198,10 @@ void ChatController::onCompactCompleted(const QString &text)
 
     const int before = m_usedBeforeCompact;
     const int lim = contextLimit();
+    // The message set changed, so the server total is for a prompt we no
+    // longer send. The meter falls back to the character estimate.
+    m_serverUsage = -1;
+    m_serverUsageConv.clear();
     m_contextUsed = -1;
     refreshContextUsage();
     const int after = m_contextUsed;
