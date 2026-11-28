@@ -607,17 +607,11 @@ int ChatController::contextLimit() const
     return m_settings->contextSize();
 }
 
+// Token counts. The context meter and the "Compacted · A → B" line both
+// print this; the percent coloring uses the raw numbers, not the label.
 static QString formatUsageSize(int n)
 {
-    if (n < 1024)
-    {
-        return QString::number(n) + QStringLiteral(" B");
-    }
-    if (n % 1024 == 0)
-    {
-        return QString::number(n / 1024) + QStringLiteral(" KB");
-    }
-    return QString::number(double(n) / 1024.0, 'f', 1) + QStringLiteral(" KB");
+    return QString::number(n) + QStringLiteral(" tokens");
 }
 
 QString ChatController::contextUsageLabel() const
