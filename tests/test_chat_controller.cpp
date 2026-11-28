@@ -1830,6 +1830,51 @@ private slots:
         QVERIFY(!sawA);
     }
 
+    void compactKeepsTheArtifactOnTheSummary()
+    {
+        Fixture f([](int i, const QJsonObject &body)
+                  {
+                      if (!body.value(QStringLiteral("stream")).toBool(true))
+                          return FakeOpenAi::text(QStringLiteral("SUMMARY-OF-EARLIER"));
+                      if (i == 0)
+                          return FakeOpenAi::text(artifactReply(QStringLiteral("hello")));
+                      return FakeOpenAi::text(QStringLiteral("later"));
+                  });
+        QVERIFY(f.ok);
+        f.chat->newChat();
+        QVERIFY(f.say(QStringLiteral("make a page")));
+        QVERIFY(f.say(QStringLiteral("next")));
+        const QString conv = f.chat->conversationId();
+        QCOMPARE(f.store.artifactsForConversation(conv).size(), 1);
+        f.chat->compact();
+        QVERIFY(waitFor([&]()
+                        {
+                            return f.chat->compactStatus().startsWith(QLatin1String("Compacted"));
+                        }));
+        const auto stored = f.store.messages(conv);
+        QCOMPARE(stored.at(0).role, QStringLiteral("system"));
+        const auto arts = f.store.artifactsForConversation(conv);
+        QCOMPARE(arts.size(), 1);
+        QCOMPARE(arts.at(0).messageId, stored.at(0).id);
+        QCOMPARE(arts.at(0).identifier, QStringLiteral("page"));
+        QCOMPARE(arts.at(0).title, QStringLiteral("Page"));
+        QCOMPARE(f.chat->artifacts()->rowCount(), 1);
+        QCOMPARE(f.chat->artifactsForMessage(stored.at(0).id).size(), 1);
+        bool named = false;
+        for (const QJsonObject &req : f.ai.requests)
+        {
+            if (req.value(QStringLiteral("stream")).toBool(true))
+                continue;
+            const QString user = userTexts(req).join(QLatin1Char('\n'));
+            if (user.contains(QLatin1String("Artifacts from the summarized turns"))
+                && user.contains(QLatin1String("Page")) && user.contains(QLatin1String("(page)")))
+            {
+                named = true;
+            }
+        }
+        QVERIFY(named);
+    }
+
     // -- B3 (in the chat): a dying MCP server must not hang the tool round ------
 
     void toolServerExitingMidCallDoesNotHangTheChat()

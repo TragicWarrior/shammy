@@ -70,6 +70,9 @@ public:
     void deleteArtifactsForConversation(const QString &conversationId);
     // The artifacts that these messages produced.
     void deleteArtifactsForMessages(const QStringList &messageIds);
+    // Point those artifacts at another message. Compaction keeps the files and
+    // hangs them on the summary that replaced their turns.
+    void retargetArtifacts(const QStringList &fromMessageIds, const QString &toMessageId);
 
     bool isAlwaysAllowed(const QString &server, const QString &tool) const;
     void allowAlways(const QString &server, const QString &tool);

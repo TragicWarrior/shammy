@@ -23,6 +23,7 @@
 #include <QImage>
 #include <QTextDocument>
 #include <QHash>
+#include <QSet>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -3066,6 +3067,100 @@ void ChatController::compact(const QString &extra)
     startCompact(extra, false);
 }
 
+QString ChatController::summarizedArtifactNote(const QVector<ChatMessage> &msgs) const
+{
+    QSet<QString> ids;
+    for (const ChatMessage &m : msgs)
+    {
+        if (!m.id.isEmpty())
+        {
+            ids.insert(m.id);
+        }
+    }
+    if (ids.isEmpty())
+    {
+        return {};
+    }
+    QList<Artifact> arts;
+    if (m_private)
+    {
+        for (int i = 0; i < m_artifacts.rowCount(); ++i)
+        {
+            arts.append(m_artifacts.at(i));
+        }
+    }
+    else if (m_store && !m_convId.isEmpty())
+    {
+        arts = m_store->artifactsForConversation(m_convId);
+    }
+    QStringList lines;
+    for (const Artifact &a : arts)
+    {
+        if (!ids.contains(a.messageId))
+        {
+            continue;
+        }
+        QString title = a.title.trimmed();
+        if (title.isEmpty())
+        {
+            title = a.identifier.trimmed();
+        }
+        const QString ident = a.identifier.trimmed();
+        if (title.isEmpty())
+        {
+            continue;
+        }
+        if (ident.isEmpty() || ident == title)
+        {
+            lines.append(QStringLiteral("- %1").arg(title));
+        }
+        else
+        {
+            lines.append(QStringLiteral("- %1 (%2)").arg(title, ident));
+        }
+    }
+    if (lines.isEmpty())
+    {
+        return {};
+    }
+    return QStringLiteral("\nArtifacts from the summarized turns:\n")
+           + lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
+}
+
+void ChatController::retargetCompactArtifacts(const QStringList &fromIds, const QString &toId)
+{
+    if (fromIds.isEmpty() || toId.isEmpty())
+    {
+        return;
+    }
+    if (!m_private)
+    {
+        if (m_store)
+        {
+            m_store->retargetArtifacts(fromIds, toId);
+        }
+        loadArtifacts();
+        return;
+    }
+    const QSet<QString> from(fromIds.cbegin(), fromIds.cend());
+    QList<Artifact> items;
+    bool changed = false;
+    for (int i = 0; i < m_artifacts.rowCount(); ++i)
+    {
+        Artifact a = m_artifacts.at(i);
+        if (from.contains(a.messageId))
+        {
+            a.messageId = toId;
+            changed = true;
+        }
+        items.append(a);
+    }
+    if (changed)
+    {
+        applyArtifactItems(items);
+    }
+}
+
 bool ChatController::contextOverCompactThreshold() const
 {
     const qint64 lim = contextLimit();
@@ -3157,7 +3252,9 @@ void ChatController::startCompact(const QString &extra, bool automatic, int keep
     req.apiKey = b.apiKey;
     req.ollamaNative = m_settings->backendIsOllama(b.id);
     req.model = m_settings->currentModel();
-    req.messages = Compact::summaryRequest(Compact::transcript(m_pendingPlan.summarized), extra);
+    QString transcript = Compact::transcript(m_pendingPlan.summarized);
+    transcript += summarizedArtifactNote(m_pendingPlan.summarized);
+    req.messages = Compact::summaryRequest(transcript, extra);
     req.temperature = 0.2;
     req.maxTokens = 2048;
     req.contextSize = m_settings->contextSize();
@@ -3187,15 +3284,17 @@ void ChatController::onCompactCompleted(const QString &text, const QString &fini
         setCompactStatus(QStringLiteral("Summary was cut short. Earlier turns were kept."));
         return;
     }
+    QStringList summarizedIds;
+    for (const ChatMessage &m : m_pendingPlan.summarized)
+    {
+        if (!m.id.isEmpty())
+        {
+            summarizedIds.append(m.id);
+        }
+    }
     if (!m_private)
     {
-        QStringList ids;
-        for (const ChatMessage &m : m_pendingPlan.summarized)
-        {
-            if (!m.id.isEmpty())
-                ids.append(m.id);
-        }
-        m_store->deleteMessages(ids);
+        m_store->deleteMessages(summarizedIds);
     }
     ChatMessage sum;
     sum.id = newId();
@@ -3209,6 +3308,9 @@ void ChatController::onCompactCompleted(const QString &text, const QString &fini
         at = m_pendingPlan.tail.first().createdAt - 1;
     sum.createdAt = at > 0 ? at : nowMs();
     persistMessage(sum);
+    // The files stay. They hang off the summary, which is the turn that now
+    // stands for the messages that produced them.
+    retargetCompactArtifacts(summarizedIds, sum.id);
 
     QVector<ChatMessage> next;
     next.append(sum);

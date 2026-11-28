@@ -303,6 +303,8 @@ private:
     static int estimateTokens(const QString &text);
     void maybeAutoCompact();
     bool contextOverCompactThreshold() const;
+    QString summarizedArtifactNote(const QVector<ChatMessage> &msgs) const;
+    void retargetCompactArtifacts(const QStringList &fromIds, const QString &toId);
     // keepTurns 0 uses the default: two user turns when automatic, one when manual.
     void startCompact(const QString &extra, bool automatic, int keepTurns = 0);
     void onCompactCompleted(const QString &text, const QString &finishReason);
