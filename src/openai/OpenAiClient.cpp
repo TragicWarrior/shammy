@@ -319,12 +319,47 @@ void OpenAiClient::completeChat(const ChatRequest &req)
     connect(m_completeReply, &QNetworkReply::finished, this, &OpenAiClient::onCompleteFinished);
 }
 
-QString OpenAiClient::extractCompletionText(const QByteArray &body)
+namespace
 {
+
+struct OneShotCompletion
+{
+    QString text;
+    QString finishReason;
+};
+
+QString contentText(const QJsonValue &content)
+{
+    if (content.isString())
+    {
+        return content.toString();
+    }
+    if (!content.isArray())
+    {
+        return {};
+    }
+    QString joined;
+    for (const auto &v : content.toArray())
+    {
+        const QJsonObject part = v.toObject();
+        if (part.value(QStringLiteral("type")).toString() == QLatin1String("text")
+            || part.contains(QStringLiteral("text")))
+        {
+            joined += part.value(QStringLiteral("text")).toString();
+        }
+    }
+    return joined;
+}
+
+// OpenAI puts finish_reason on the choice. Ollama's one-shot body puts
+// done_reason on the root object next to message.
+OneShotCompletion extractOneShot(const QByteArray &body)
+{
+    OneShotCompletion out;
     const QJsonDocument doc = QJsonDocument::fromJson(body);
     if (!doc.isObject())
     {
-        return {};
+        return out;
     }
     const QJsonObject root = doc.object();
     const QJsonArray choices = root.value(QStringLiteral("choices")).toArray();
@@ -332,38 +367,25 @@ QString OpenAiClient::extractCompletionText(const QByteArray &body)
     if (!choices.isEmpty())
     {
         const QJsonObject choice = choices.at(0).toObject();
+        out.finishReason = choice.value(QStringLiteral("finish_reason")).toString();
         message = choice.value(QStringLiteral("message")).toObject();
         const QString legacy = choice.value(QStringLiteral("text")).toString();
         if (!legacy.isEmpty() && message.isEmpty())
         {
-            return legacy;
+            out.text = legacy;
+            return out;
         }
     }
     else
     {
         message = root.value(QStringLiteral("message")).toObject();
+        out.finishReason = root.value(QStringLiteral("done_reason")).toString();
     }
-    const QJsonValue content = message.value(QStringLiteral("content"));
-    if (content.isString())
-    {
-        return content.toString();
-    }
-    if (content.isArray())
-    {
-        QString joined;
-        for (const auto &v : content.toArray())
-        {
-            const QJsonObject part = v.toObject();
-            if (part.value(QStringLiteral("type")).toString() == QLatin1String("text")
-                || part.contains(QStringLiteral("text")))
-            {
-                joined += part.value(QStringLiteral("text")).toString();
-            }
-        }
-        return joined;
-    }
-    return {};
+    out.text = contentText(message.value(QStringLiteral("content")));
+    return out;
 }
+
+} // namespace
 
 void OpenAiClient::onCompleteFinished()
 {
@@ -386,13 +408,12 @@ void OpenAiClient::onCompleteFinished()
         emit completeFailed(httpErrorMessage(reply, body, status));
         return;
     }
-    const QString text = extractCompletionText(body);
-    if (text.trimmed().isEmpty())
-    {
-        emit completeFailed(QStringLiteral("compaction produced an empty summary"));
-        return;
-    }
-    emit completed(text);
+    const OneShotCompletion got = extractOneShot(body);
+    // A missing reason is a finished reply. "length" is reported as-is so the
+    // caller can tell a summary that was cut off from one that finished.
+    const QString reason = got.finishReason.trimmed().isEmpty() ? QStringLiteral("stop")
+                                                                : got.finishReason.trimmed();
+    emit completed(got.text, reason);
 }
 
 void OpenAiClient::abortInternal(bool notify)

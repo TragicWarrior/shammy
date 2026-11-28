@@ -302,8 +302,10 @@ private:
     void onUsage(int promptTokens, int completionTokens, int totalTokens);
     static int estimateTokens(const QString &text);
     void maybeAutoCompact();
-    void startCompact(const QString &extra, bool automatic);
-    void onCompactCompleted(const QString &text);
+    bool contextOverCompactThreshold() const;
+    // keepTurns 0 uses the default: two user turns when automatic, one when manual.
+    void startCompact(const QString &extra, bool automatic, int keepTurns = 0);
+    void onCompactCompleted(const QString &text, const QString &finishReason);
     void onCompactFailed(const QString &err);
     void finishCompacting();
     void setCompactStatus(const QString &s);
@@ -447,6 +449,9 @@ private:
     bool m_compacting = false;
     bool m_autoCompact = false;
     bool m_suppressAutoCompact = false;
+    // Automatic compacts since the last user send. The first keeps two user
+    // turns. One follow-up keeps one. A third pass does not run.
+    int m_autoCompactPasses = 0;
     QString m_compactStatus;
     QString m_compactConvId;
     Compact::Plan m_pendingPlan;

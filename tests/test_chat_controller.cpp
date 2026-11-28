@@ -315,6 +315,8 @@ private:
         if (!stream)
         {
             QJsonObject whole = last;
+            const QString reason = r.finishReason.isEmpty() ? QStringLiteral("stop") : r.finishReason;
+            whole.insert(QStringLiteral("done_reason"), reason);
             whole.insert(QStringLiteral("message"), QJsonObject{{QStringLiteral("role"), QStringLiteral("assistant")},
                                                                 {QStringLiteral("content"), r.text}});
             send(s, QStringLiteral("application/json"), QJsonDocument(whole).toJson(QJsonDocument::Compact));
@@ -1723,6 +1725,109 @@ private slots:
         const auto stored = f.store.messages(f.chat->conversationId());
         QCOMPARE(stored.at(0).role, QStringLiteral("system"));
         QVERIFY(stored.at(0).content.contains(QLatin1String("SUMMARY-OF-EARLIER")));
+    }
+
+    void lengthFinishKeepsTheTurns()
+    {
+        Fixture f([](int, const QJsonObject &body)
+                  {
+                      if (!body.value(QStringLiteral("stream")).toBool(true))
+                      {
+                          FakeOpenAi::Reply r = FakeOpenAi::text(QStringLiteral("PARTIAL-SUMMARY"));
+                          r.finishReason = QStringLiteral("length");
+                          return r;
+                      }
+                      return FakeOpenAi::text(QStringLiteral("ok"));
+                  });
+        QVERIFY(f.ok);
+        f.chat->newChat();
+        QVERIFY(f.say(QStringLiteral("one")));
+        QVERIFY(f.say(QStringLiteral("two")));
+        const QString conv = f.chat->conversationId();
+        f.chat->compact();
+        QVERIFY(waitFor([&]() { return f.chat->compactStatus().contains(QLatin1String("cut short")); }));
+        const auto stored = f.store.messages(conv);
+        QCOMPARE(stored.size(), 4);
+        QCOMPARE(stored.at(0).role, QStringLiteral("user"));
+        QCOMPARE(stored.at(0).content, QStringLiteral("one"));
+        QVERIFY(!f.chat->compacting());
+    }
+
+    void emptySummaryKeepsTheTurns()
+    {
+        Fixture f([](int, const QJsonObject &body)
+                  {
+                      if (!body.value(QStringLiteral("stream")).toBool(true))
+                          return FakeOpenAi::text(QString());
+                      return FakeOpenAi::text(QStringLiteral("ok"));
+                  });
+        QVERIFY(f.ok);
+        f.chat->newChat();
+        QVERIFY(f.say(QStringLiteral("one")));
+        QVERIFY(f.say(QStringLiteral("two")));
+        const QString conv = f.chat->conversationId();
+        f.chat->compact();
+        QVERIFY(waitFor([&]() { return f.chat->compactStatus().contains(QLatin1String("cut short")); }));
+        QCOMPARE(f.store.messages(conv).size(), 4);
+        QCOMPARE(f.store.messages(conv).at(0).role, QStringLiteral("user"));
+    }
+
+    void autoCompactFollowsUpOnceWhenStillOver()
+    {
+        const QString longA = QStringLiteral("TURN-A") + QString(2200, QLatin1Char('a'));
+        const QString longB = QStringLiteral("TURN-B") + QString(2200, QLatin1Char('b'));
+        Fixture f([](int, const QJsonObject &body)
+                  {
+                      if (!body.value(QStringLiteral("stream")).toBool(true))
+                      {
+                          const QString blob = QJsonDocument(body).toJson(QJsonDocument::Compact);
+                          if (blob.contains(QLatin1String("SUMMARY-ONE")))
+                              return FakeOpenAi::text(QStringLiteral("SUMMARY-TWO"));
+                          return FakeOpenAi::text(QStringLiteral("SUMMARY-ONE"));
+                      }
+                      FakeOpenAi::Reply r = FakeOpenAi::text(QStringLiteral("ok"));
+                      r.usagePrompt = 400;
+                      r.usageCompletion = 100;
+                      return r;
+                  });
+        QVERIFY(f.ok);
+        f.settings->setContextSize(512);
+        f.chat->newChat();
+        QVERIFY(f.say(QStringLiteral("one")));
+        QVERIFY(f.say(longA));
+        QVERIFY(f.say(longB));
+        QVERIFY(waitFor([&]()
+                        {
+                            int n = 0;
+                            for (const QJsonObject &req : f.ai.requests)
+                            {
+                                if (!req.value(QStringLiteral("stream")).toBool(true))
+                                    ++n;
+                            }
+                            return n >= 2 && !f.chat->compacting()
+                                   && f.chat->compactStatus().startsWith(QLatin1String("Compacted"));
+                        }));
+        QTest::qWait(100);
+        QStringList compactUsers;
+        for (const QJsonObject &req : f.ai.requests)
+        {
+            if (!req.value(QStringLiteral("stream")).toBool(true))
+                compactUsers << userTexts(req).join(QLatin1Char('\n'));
+        }
+        QCOMPARE(compactUsers.size(), 2);
+        QVERIFY(compactUsers.at(1).contains(QLatin1String("SUMMARY-ONE")));
+        QVERIFY(compactUsers.at(1).contains(QLatin1String("TURN-A")));
+        const auto stored = f.store.messages(f.chat->conversationId());
+        QCOMPARE(stored.at(0).role, QStringLiteral("system"));
+        QVERIFY(stored.at(0).content.contains(QLatin1String("SUMMARY-TWO")));
+        QCOMPARE(stored.at(1).content, longB);
+        bool sawA = false;
+        for (const ChatMessage &m : stored)
+        {
+            if (m.content.contains(QLatin1String("TURN-A")))
+                sawA = true;
+        }
+        QVERIFY(!sawA);
     }
 
     // -- B3 (in the chat): a dying MCP server must not hang the tool round ------

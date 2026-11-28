@@ -50,7 +50,9 @@ signals:
     void finished(const QString &finishReason);
     void failed(const QString &error);
     void usage(int promptTokens, int completionTokens, int totalTokens);
-    void completed(const QString &text);
+    // finishReason is the server's finish_reason, or Ollama's done_reason.
+    // An absent reason is reported as "stop".
+    void completed(const QString &text, const QString &finishReason);
     void completeFailed(const QString &error);
 
 private:
@@ -65,7 +67,6 @@ private:
     void abortInternal(bool notify);
 
     void onCompleteFinished();
-    static QString extractCompletionText(const QByteArray &body);
     static QString httpErrorMessage(QNetworkReply *reply, const QByteArray &body, int status);
 
     QNetworkAccessManager m_nam;

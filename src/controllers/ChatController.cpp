@@ -739,6 +739,7 @@ void ChatController::beginSession(bool priv)
     emit emptyHintChanged();
     loadArtifacts();
     m_suppressAutoCompact = false;
+    m_autoCompactPasses = 0;
     m_serverUsage = -1;
     m_serverUsageConv.clear();
     setCompactStatus({});
@@ -823,6 +824,7 @@ void ChatController::openConversation(const QString &id)
     emit conversationChanged();
     loadArtifacts();
     m_suppressAutoCompact = false;
+    m_autoCompactPasses = 0;
     m_serverUsage = -1;
     m_serverUsageConv.clear();
     setCompactStatus({});
@@ -1399,6 +1401,7 @@ bool ChatController::send()
         return false;
     }
     m_suppressAutoCompact = false;
+    m_autoCompactPasses = 0;
     QVector<ContentPart> images;
     const QString extra = attachmentsText(&images);
     if (text.isEmpty() && extra.isEmpty() && images.isEmpty())
@@ -3063,16 +3066,12 @@ void ChatController::compact(const QString &extra)
     startCompact(extra, false);
 }
 
-void ChatController::maybeAutoCompact()
+bool ChatController::contextOverCompactThreshold() const
 {
-    if (m_suppressAutoCompact || m_compacting || m_streaming || !m_genConvId.isEmpty())
-    {
-        return;
-    }
     const qint64 lim = contextLimit();
     if (lim <= 0)
     {
-        return;
+        return false;
     }
     qint64 used = m_contextUsed;
     if (m_serverUsage >= 0 && m_serverUsageConv == m_convId)
@@ -3081,14 +3080,26 @@ void ChatController::maybeAutoCompact()
     }
     // 64-bit: a large window times the percent overflows a 32-bit int.
     const qint64 mark = lim * m_settings->compactionThreshold();
-    if (used * 100 < mark)
+    return used * 100 >= mark;
+}
+
+void ChatController::maybeAutoCompact()
+{
+    if (m_suppressAutoCompact || m_compacting || m_streaming || !m_genConvId.isEmpty())
+    {
+        return;
+    }
+    // A fresh reply starts the count over. The follow-up calls startCompact
+    // itself, so it does not come through here.
+    m_autoCompactPasses = 0;
+    if (!contextOverCompactThreshold())
     {
         return;
     }
     startCompact({}, true);
 }
 
-void ChatController::startCompact(const QString &extra, bool automatic)
+void ChatController::startCompact(const QString &extra, bool automatic, int keepTurns)
 {
     if (m_streaming || m_compacting || !m_genConvId.isEmpty())
     {
@@ -3100,7 +3111,10 @@ void ChatController::startCompact(const QString &extra, bool automatic)
         setError(QStringLiteral("Select a model first."));
         return;
     }
-    const int keepTurns = automatic ? Compact::kKeepUserTurns : 1;
+    if (keepTurns < 1)
+    {
+        keepTurns = automatic ? Compact::kKeepUserTurns : 1;
+    }
     m_pendingPlan = Compact::plan(m_messages.all(), keepTurns);
     if (!m_pendingPlan.canCompact())
     {
@@ -3151,7 +3165,7 @@ void ChatController::startCompact(const QString &extra, bool automatic)
     m_client->completeChat(req);
 }
 
-void ChatController::onCompactCompleted(const QString &text)
+void ChatController::onCompactCompleted(const QString &text, const QString &finishReason)
 {
     if (!m_compacting)
     {
@@ -3160,6 +3174,17 @@ void ChatController::onCompactCompleted(const QString &text)
     if (m_convId != m_compactConvId)
     {
         finishCompacting();
+        return;
+    }
+    const QString reason = finishReason.trimmed().isEmpty() ? QStringLiteral("stop")
+                                                            : finishReason.trimmed();
+    // A summary cut off by the token cap, or an empty one, is not applied.
+    // Deleting the source turns would throw away history the summary missed.
+    // Do not ask again immediately: the same span would be cut off again.
+    if (text.trimmed().isEmpty() || reason == QLatin1String("length"))
+    {
+        finishCompacting();
+        setCompactStatus(QStringLiteral("Summary was cut short. Earlier turns were kept."));
         return;
     }
     if (!m_private)
@@ -3201,12 +3226,25 @@ void ChatController::onCompactCompleted(const QString &text)
     const int after = m_contextUsed;
     const int pctBefore = (lim > 0) ? qRound(100.0 * double(before) / double(lim)) : 0;
     const int pctAfter = (lim > 0) ? qRound(100.0 * double(after) / double(lim)) : 0;
-    m_suppressAutoCompact = m_autoCompact;
+    const bool automatic = m_autoCompact;
     finishCompacting();
     setCompactStatus(QStringLiteral("Compacted · %1 → %2 (%3% → %4%)")
                          .arg(formatUsageSize(before), formatUsageSize(after))
                          .arg(pctBefore)
                          .arg(pctAfter));
+    if (!automatic)
+    {
+        return;
+    }
+    ++m_autoCompactPasses;
+    // One follow-up, keeping a single user turn, when the summary finished
+    // but the chat is still over the line. A third pass does not run.
+    if (m_autoCompactPasses < 2 && contextOverCompactThreshold())
+    {
+        startCompact({}, true, 1);
+        return;
+    }
+    m_suppressAutoCompact = true;
 }
 
 void ChatController::onCompactFailed(const QString &err)
