@@ -1,6 +1,7 @@
 #include "controllers/McpController.h"
 
 #include <QHash>
+#include <QSet>
 #include <QVariantMap>
 
 McpController::McpController(McpHost *host, Store *store, QObject *parent)
@@ -97,6 +98,9 @@ QVariantList McpController::serverSnapshot() const
     {
         QVariantMap row;
         row.insert(QStringLiteral("name"), c.name);
+        // The name this row had when the sheet opened. Edits change "name"
+        // and leave this alone, so a rename can still find env and cwd.
+        row.insert(QStringLiteral("savedName"), c.name);
         row.insert(QStringLiteral("command"), c.command);
         row.insert(QStringLiteral("args"), c.args.join(QLatin1Char(' ')));
         row.insert(QStringLiteral("enabled"), c.enabled);
@@ -137,6 +141,17 @@ void McpController::applyServerSnapshot(const QVariantList &rows)
     {
         prev.insert(c.name, c);
     }
+    // Names already on the draft, including rows the user has not renamed.
+    // The config file is one JSON object, so two rows cannot share a key.
+    QSet<QString> identities;
+    for (const QVariant &v : rows)
+    {
+        const QString saved = v.toMap().value(QStringLiteral("savedName")).toString();
+        if (!saved.isEmpty())
+        {
+            identities.insert(saved);
+        }
+    }
     QList<McpServerConfig> next;
     for (const QVariant &v : rows)
     {
@@ -144,19 +159,38 @@ void McpController::applyServerSnapshot(const QVariantList &rows)
         McpServerConfig c;
         c.name = m.value(QStringLiteral("name")).toString();
         c.command = m.value(QStringLiteral("command")).toString();
-        c.args = m.value(QStringLiteral("args")).toString().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        c.args = m.value(QStringLiteral("args")).toString().split(QLatin1Char(' '),
+                                                                   Qt::SkipEmptyParts);
         c.enabled = m.value(QStringLiteral("enabled")).toBool();
-        if (prev.contains(c.name))
+        const QString savedName = m.value(QStringLiteral("savedName")).toString();
+        // Blank name would drop the server. Remove is the way to delete it.
+        if (c.name.isEmpty() && !savedName.isEmpty())
         {
-            const McpServerConfig &old = prev.value(c.name);
+            c.name = savedName;
+        }
+        // A rename onto another row still in the draft would erase that row.
+        if (!savedName.isEmpty() && c.name != savedName && identities.contains(c.name))
+        {
+            c.name = savedName;
+        }
+        const QString previous = savedName.isEmpty() ? c.name : savedName;
+        if (prev.contains(previous))
+        {
+            const McpServerConfig &old = prev.value(previous);
             c.env = old.env;
             c.cwd = old.cwd;
             c.extra = old.extra;
         }
-        if (!c.name.isEmpty() && !c.command.isEmpty())
+        if (c.name.isEmpty() || c.command.isEmpty())
         {
-            next.append(c);
+            continue;
         }
+        // A new row must not take the name of a server that is still listed.
+        if (savedName.isEmpty() && identities.contains(c.name))
+        {
+            continue;
+        }
+        next.append(c);
     }
     m_host->replaceConfigs(next);
 }
