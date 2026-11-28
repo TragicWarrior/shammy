@@ -172,6 +172,87 @@ private slots:
         QCOMPARE(req.at(0).role, QString("system"));
         QVERIFY(req.at(1).content.contains(QStringLiteral("keep paths")));
     }
+
+    void transcriptFillsFromTheEnd()
+    {
+        // Each turn is clipped to 4,000 characters before the 24,000 budget,
+        // so one huge turn still fits. Enough full turns overflow it.
+        QVector<ChatMessage> msgs;
+        msgs.append(msg(QStringLiteral("user"),
+                        QStringLiteral("OLDEST-MARKER") + QString(5000, QLatin1Char('A'))));
+        for (int i = 0; i < 6; ++i)
+        {
+            msgs.append(msg(QStringLiteral("assistant"),
+                            QStringLiteral("MID-%1-").arg(i) + QString(5000, QLatin1Char('M'))));
+        }
+        msgs.append(msg(QStringLiteral("user"), QStringLiteral("KEEP-NEAR-TAIL")));
+        const QString t = Compact::transcript(msgs);
+        QVERIFY(t.contains(QStringLiteral("KEEP-NEAR-TAIL")));
+        QVERIFY(t.contains(QStringLiteral("MID-5-")));
+        QVERIFY(!t.contains(QStringLiteral("OLDEST-MARKER")));
+        QVERIFY(t.startsWith(QStringLiteral("...")));
+    }
+
+    void transcriptCapsReasoningApartFromTheBody()
+    {
+        ChatMessage m = msg(QStringLiteral("assistant"), QString(5000, QLatin1Char('B')));
+        m.reasoning = QStringLiteral("REASON-HEAD") + QString(5000, QLatin1Char('R'))
+                      + QStringLiteral("REASON-TAIL");
+        const QString t = Compact::transcript({m});
+        const int head = t.indexOf(QStringLiteral("REASON-HEAD"));
+        const int tail = t.indexOf(QStringLiteral("REASON-TAIL"));
+        QVERIFY(head >= 0);
+        QVERIFY(tail > head);
+        QVERIFY(tail - head <= 800);
+        QVERIFY(!t.contains(QString(4500, QLatin1Char('B'))));
+    }
+
+    void transcriptIncludesToolAndAttachmentNames()
+    {
+        ChatMessage user = msg(QStringLiteral("user"), QStringLiteral("look this up"));
+        ContentPart image;
+        image.type = QStringLiteral("image");
+        image.title = QStringLiteral("diagram.png");
+        image.imageDataUrl = QStringLiteral("data:image/png;base64,SHOULD-NOT-LEAK");
+        user.attachments.append(image);
+        ContentPart file;
+        file.identifier = QStringLiteral("notes.md");
+        user.attachments.append(file);
+
+        ChatMessage asst = msg(QStringLiteral("assistant"), QStringLiteral("calling"));
+        asst.toolCallsJson = QStringLiteral("[{\"function\":{\"name\":\"web_search\"}}]");
+        ChatMessage tool = msg(QStringLiteral("tool"),
+                               QStringLiteral("[web_search]\nfound the page RESULT-MARKER"));
+
+        const QString t = Compact::transcript({user, asst, tool});
+        QVERIFY(t.contains(QStringLiteral("[tool] web_search")));
+        QVERIFY(t.contains(QStringLiteral("RESULT-MARKER")));
+        QVERIFY(t.contains(QStringLiteral("[attachment] diagram.png")));
+        QVERIFY(t.contains(QStringLiteral("[attachment] notes.md")));
+        QVERIFY(!t.contains(QStringLiteral("SHOULD-NOT-LEAK")));
+    }
+
+    void transcriptKeepsPriorSummaryAndTheTurnsAfterIt()
+    {
+        QVector<ChatMessage> msgs;
+        msgs.append(msg(QStringLiteral("system"),
+                        QString(20000, QLatin1Char('P')) + QStringLiteral("PRIOR-SUMMARY-TAIL")));
+        msgs.append(msg(QStringLiteral("user"), QStringLiteral("NEW-DROPPED-TURN")));
+        msgs.append(msg(QStringLiteral("assistant"), QStringLiteral("ack")));
+        msgs.append(msg(QStringLiteral("user"), QStringLiteral("kept-latest")));
+        const auto p = Compact::plan(msgs, 1);
+        QVERIFY(p.canCompact());
+        QCOMPARE(p.tail.at(0).content, QString("kept-latest"));
+        const QString t = Compact::transcript(p.summarized);
+        QVERIFY(t.contains(QStringLiteral("Previous summary:")));
+        QVERIFY(t.contains(QStringLiteral("PRIOR-SUMMARY-TAIL")));
+        QVERIFY(t.contains(QStringLiteral("NEW-DROPPED-TURN")));
+        QVERIFY(!t.contains(QStringLiteral("kept-latest")));
+        QVERIFY(!t.contains(QString(9000, QLatin1Char('P'))));
+        const auto req = Compact::summaryRequest(t, {});
+        QVERIFY(req.at(1).content.contains(QStringLiteral("PRIOR-SUMMARY-TAIL")));
+        QVERIFY(req.at(1).content.contains(QStringLiteral("NEW-DROPPED-TURN")));
+    }
 };
 
 QTEST_MAIN(TestCompactor)
