@@ -92,7 +92,7 @@ ApplicationWindow {
                         anchors.leftMargin: 16
                         // As wide as the name (its padding holds the arrow), up to half the
                         // header; a longer name is shortened in the middle, keeping the
-                        // backend and the quantization tag.
+                        // server and the quantization tag.
                         leftPadding: 0
                         rightPadding: 0
                         implicitWidth: Math.min(Math.max(360, parent.width * 0.5), modelLabel.implicitWidth)
@@ -103,9 +103,8 @@ ApplicationWindow {
                         displayText: {
                             if (!settings.currentModel.length)
                                 return "Select model"
-                            return settings.currentBackendName.length
-                                ? (settings.currentBackendName + " / " + settings.currentModel)
-                                : settings.currentModel
+                            return settings.currentPickerLabel.length
+                                ? settings.currentPickerLabel : settings.currentModel
                         }
                         onActivated: settings.selectPickerIndex(currentIndex)
                         Connections {

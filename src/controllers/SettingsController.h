@@ -27,6 +27,8 @@ class SettingsController : public QObject
     Q_PROPERTY(int currentModelIndex READ currentModelIndex NOTIFY currentModelIndexChanged)
     Q_PROPERTY(bool anyModelThinking READ anyModelThinking NOTIFY modelsChanged)
     Q_PROPERTY(QString currentBackendName READ currentBackendName NOTIFY currentBackendIdChanged)
+    // The closed model picker. Same text as the row: server, then model.
+    Q_PROPERTY(QString currentPickerLabel READ currentPickerLabel NOTIFY currentModelIndexChanged)
     Q_PROPERTY(QString currentBaseUrl READ currentBaseUrl NOTIFY currentBackendIdChanged)
     Q_PROPERTY(double temperature READ temperature WRITE setTemperature NOTIFY samplingChanged)
     Q_PROPERTY(double topP READ topP WRITE setTopP NOTIFY samplingChanged)
@@ -107,6 +109,7 @@ public:
     bool hasModel(const QString &name) const;
     QString availableModel(const QString &preferred = {}) const;
     QString currentBackendName() const;
+    QString currentPickerLabel() const;
     QString currentBaseUrl() const;
     Backend currentBackend() const;
     // True once the backend has answered Ollama's /api/version: chats then go

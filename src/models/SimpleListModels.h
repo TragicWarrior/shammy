@@ -5,6 +5,61 @@
 
 #include <QAbstractListModel>
 #include <QSortFilterProxyModel>
+#include <QUrl>
+
+// How a model is named in the picker. The host (and port, when the URL has
+// one) comes first, so two servers that offer the same model stay distinct
+// even when their backend names match. The name is kept when it is not just
+// that host. Elision keeps this start and the model's tail.
+inline QString modelPickerLabel(const QString &backendName, const QString &baseUrl,
+                                const QString &model)
+{
+    QString raw = baseUrl.trimmed();
+    QUrl url(raw);
+    if (!raw.isEmpty() && url.host().isEmpty() && !raw.contains(QLatin1String("://")))
+    {
+        url = QUrl(QStringLiteral("http://") + raw);
+    }
+    const QString host = url.host();
+    QString server;
+    if (!host.isEmpty())
+    {
+        if (host.contains(QLatin1Char(':')))
+        {
+            server = QLatin1Char('[') + host + QLatin1Char(']');
+        }
+        else
+        {
+            server = host;
+        }
+        if (url.port() > 0)
+        {
+            server += QLatin1Char(':') + QString::number(url.port());
+        }
+    }
+    const QString name = backendName.trimmed();
+    const bool nameAdds = !name.isEmpty() && name.compare(host, Qt::CaseInsensitive) != 0
+                          && name.compare(server, Qt::CaseInsensitive) != 0;
+    QString who = server;
+    if (nameAdds)
+    {
+        who = who.isEmpty() ? name : (who + QStringLiteral(" · ") + name);
+    }
+    else if (who.isEmpty())
+    {
+        who = name;
+    }
+    const QString modelText = model.trimmed();
+    if (who.isEmpty())
+    {
+        return modelText;
+    }
+    if (modelText.isEmpty())
+    {
+        return who;
+    }
+    return who + QStringLiteral(" / ") + modelText;
+}
 
 class BackendListModel : public QAbstractListModel
 {
@@ -67,6 +122,7 @@ public:
     {
         QString backendId;
         QString backendName;
+        QString baseUrl;
         QString model;
         bool vision = false;
         bool tools = false;
@@ -119,8 +175,7 @@ public:
         case BackendNameRole:
             return e.backendName;
         case LabelRole:
-            return e.backendName.isEmpty() ? e.model
-                                           : (e.backendName + QStringLiteral(" / ") + e.model);
+            return modelPickerLabel(e.backendName, e.baseUrl, e.model);
         case CapVisionRole:
             return e.vision;
         case CapToolsRole:

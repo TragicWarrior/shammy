@@ -137,6 +137,21 @@ QString SettingsController::currentBackendName() const
     return currentBackend().name;
 }
 
+QString SettingsController::currentPickerLabel() const
+{
+    const int row = m_models.indexOf(m_backendId, m_model);
+    if (row >= 0)
+    {
+        const QString label =
+            m_models.data(m_models.index(row), ModelListModel::LabelRole).toString();
+        if (!label.isEmpty())
+        {
+            return label;
+        }
+    }
+    return modelPickerLabel(currentBackendName(), currentBaseUrl(), m_model);
+}
+
 QString SettingsController::currentBaseUrl() const
 {
     return currentBackend().baseUrl;
@@ -1196,6 +1211,7 @@ void SettingsController::rebuildModelList(bool complete)
             ModelListModel::Entry e;
             e.backendId = b.id;
             e.backendName = b.name;
+            e.baseUrl = b.baseUrl;
             e.model = m;
             e.vision = capEffectiveFor(b.id, m, QStringLiteral("vision"));
             e.tools = capEffectiveFor(b.id, m, QStringLiteral("tools"));

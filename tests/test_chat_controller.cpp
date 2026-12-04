@@ -21,6 +21,7 @@
 #include <QStandardPaths>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QUrl>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -1900,6 +1901,44 @@ private slots:
         }
         QVERIFY2(toolText.contains(QLatin1String("exited")), qPrintable(toolText));
         QCOMPARE(f.chat->messages()->all().last().content, QStringLiteral("recovered"));
+    }
+
+    void pickerLabelNamesTheServer()
+    {
+        // Same model name, same backend name, two hosts.
+        QCOMPARE(modelPickerLabel(QStringLiteral("llama.cpp"),
+                                  QStringLiteral("http://10.100.0.5:8080/v1"),
+                                  QStringLiteral("qwen3")),
+                 QStringLiteral("10.100.0.5:8080 · llama.cpp / qwen3"));
+        QCOMPARE(modelPickerLabel(QStringLiteral("llama.cpp"),
+                                  QStringLiteral("http://10.100.0.6:8080/v1"),
+                                  QStringLiteral("qwen3")),
+                 QStringLiteral("10.100.0.6:8080 · llama.cpp / qwen3"));
+        // The name is the host: the port is enough, and the name is not repeated.
+        QCOMPARE(modelPickerLabel(QStringLiteral("ghosthall"),
+                                  QStringLiteral("http://ghosthall:8080/v1"),
+                                  QStringLiteral("qwen3")),
+                 QStringLiteral("ghosthall:8080 / qwen3"));
+        QCOMPARE(modelPickerLabel(QStringLiteral("OpenAI"),
+                                  QStringLiteral("https://api.openai.com/v1"),
+                                  QStringLiteral("gpt-4o")),
+                 QStringLiteral("api.openai.com · OpenAI / gpt-4o"));
+        QCOMPARE(modelPickerLabel(QString(), QStringLiteral("http://127.0.0.1:11434/v1"),
+                                  QStringLiteral("qwen3")),
+                 QStringLiteral("127.0.0.1:11434 / qwen3"));
+        QCOMPARE(modelPickerLabel(QStringLiteral("local"), QStringLiteral("http://[::1]:8080/v1"),
+                                  QStringLiteral("qwen3")),
+                 QStringLiteral("[::1]:8080 · local / qwen3"));
+
+        Fixture f(numbered);
+        QVERIFY(f.ok);
+        const QModelIndex ix = f.settings->models()->index(0, 0);
+        const QString label = f.settings->models()->data(ix, ModelListModel::LabelRole).toString();
+        const QUrl url(f.settings->currentBaseUrl());
+        QVERIFY(label.startsWith(url.host() + QLatin1Char(':') + QString::number(url.port())));
+        QVERIFY(label.contains(QStringLiteral("Fake")));
+        QVERIFY(label.endsWith(QStringLiteral(" / ") + f.settings->currentModel()));
+        QCOMPARE(f.settings->currentPickerLabel(), label);
     }
 
     // -- Models hidden from the picker ---------------------------------------------
