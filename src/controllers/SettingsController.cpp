@@ -149,7 +149,9 @@ QString SettingsController::currentPickerLabel() const
             return label;
         }
     }
-    return modelPickerLabel(currentBackendName(), currentBaseUrl(), m_model);
+    const QString host = QUrl(currentBaseUrl()).host();
+    return modelPickerLabel(currentBackendName(), currentBaseUrl(), m_model,
+                            hostnameFromHostsFile(host));
 }
 
 QString SettingsController::currentBaseUrl() const
@@ -1212,6 +1214,7 @@ void SettingsController::rebuildModelList(bool complete)
             e.backendId = b.id;
             e.backendName = b.name;
             e.baseUrl = b.baseUrl;
+            e.displayHost = hostnameFromHostsFile(QUrl(b.baseUrl).host());
             e.model = m;
             e.vision = capEffectiveFor(b.id, m, QStringLiteral("vision"));
             e.tools = capEffectiveFor(b.id, m, QStringLiteral("tools"));

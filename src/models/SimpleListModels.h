@@ -9,10 +9,11 @@
 
 // How a model is named in the picker. The host (and port, when the URL has
 // one) comes first, so two servers that offer the same model stay distinct
-// even when their backend names match. The name is kept when it is not just
-// that host. Elision keeps this start and the model's tail.
+// even when their backend names match. `displayHost`, when set, replaces the
+// address (a name from the local hosts file). The backend name is kept when
+// it is not just that host. Elision keeps this start and the model's tail.
 inline QString modelPickerLabel(const QString &backendName, const QString &baseUrl,
-                                const QString &model)
+                                const QString &model, const QString &displayHost = {})
 {
     QString raw = baseUrl.trimmed();
     QUrl url(raw);
@@ -20,26 +21,30 @@ inline QString modelPickerLabel(const QString &backendName, const QString &baseU
     {
         url = QUrl(QStringLiteral("http://") + raw);
     }
-    const QString host = url.host();
+    const QString urlHost = url.host();
+    const QString host = displayHost.trimmed().isEmpty() ? urlHost : displayHost.trimmed();
     QString server;
-    if (!host.isEmpty())
-    {
-        if (host.contains(QLatin1Char(':')))
+    QString rawServer;
+    const auto endpoint = [](const QString &h, int port) {
+        QString s;
+        if (h.isEmpty())
         {
-            server = QLatin1Char('[') + host + QLatin1Char(']');
+            return s;
         }
-        else
+        s = h.contains(QLatin1Char(':')) ? (QLatin1Char('[') + h + QLatin1Char(']')) : h;
+        if (port > 0)
         {
-            server = host;
+            s += QLatin1Char(':') + QString::number(port);
         }
-        if (url.port() > 0)
-        {
-            server += QLatin1Char(':') + QString::number(url.port());
-        }
-    }
+        return s;
+    };
+    server = endpoint(host, url.port());
+    rawServer = endpoint(urlHost, url.port());
     const QString name = backendName.trimmed();
     const bool nameAdds = !name.isEmpty() && name.compare(host, Qt::CaseInsensitive) != 0
-                          && name.compare(server, Qt::CaseInsensitive) != 0;
+                          && name.compare(urlHost, Qt::CaseInsensitive) != 0
+                          && name.compare(server, Qt::CaseInsensitive) != 0
+                          && name.compare(rawServer, Qt::CaseInsensitive) != 0;
     QString who = server;
     if (nameAdds)
     {
@@ -60,6 +65,13 @@ inline QString modelPickerLabel(const QString &backendName, const QString &baseU
     }
     return who + QStringLiteral(" / ") + modelText;
 }
+
+// A hostname for an IP from hosts-file text. Empty when `host` is already a
+// name, or the text has no entry. No DNS.
+QString hostnameFromHostsText(const QString &host, const QString &hostsText);
+// The same, from the machine hosts file. Cached on size and mtime. No DNS,
+// so a missing or slow resolver cannot stall the UI or any other lookup.
+QString hostnameFromHostsFile(const QString &host);
 
 class BackendListModel : public QAbstractListModel
 {
@@ -123,6 +135,7 @@ public:
         QString backendId;
         QString backendName;
         QString baseUrl;
+        QString displayHost; // from the hosts file, empty to show the URL host
         QString model;
         bool vision = false;
         bool tools = false;
@@ -175,7 +188,7 @@ public:
         case BackendNameRole:
             return e.backendName;
         case LabelRole:
-            return modelPickerLabel(e.backendName, e.baseUrl, e.model);
+            return modelPickerLabel(e.backendName, e.baseUrl, e.model, e.displayHost);
         case CapVisionRole:
             return e.vision;
         case CapToolsRole:

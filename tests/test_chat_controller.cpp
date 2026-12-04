@@ -1929,13 +1929,41 @@ private slots:
         QCOMPARE(modelPickerLabel(QStringLiteral("local"), QStringLiteral("http://[::1]:8080/v1"),
                                   QStringLiteral("qwen3")),
                  QStringLiteral("[::1]:8080 · local / qwen3"));
+        // A name from the hosts file replaces the address. The port stays.
+        QCOMPARE(modelPickerLabel(QStringLiteral("llama.cpp"),
+                                  QStringLiteral("http://10.100.0.5:8080/v1"),
+                                  QStringLiteral("qwen3"), QStringLiteral("ghosthall")),
+                 QStringLiteral("ghosthall:8080 · llama.cpp / qwen3"));
+        QCOMPARE(modelPickerLabel(QStringLiteral("ghosthall"),
+                                  QStringLiteral("http://10.100.0.5:8080/v1"),
+                                  QStringLiteral("qwen3"), QStringLiteral("ghosthall")),
+                 QStringLiteral("ghosthall:8080 / qwen3"));
+        const QString hosts = QStringLiteral(
+            "# comment\n"
+            "127.0.0.1 localhost\n"
+            "10.100.0.5 ghosthall ghosthall.local\n"
+            "::1 ip6-localhost\n"
+            "0:0:0:0:0:0:0:1 also-localhost\n");
+        QCOMPARE(hostnameFromHostsText(QStringLiteral("10.100.0.5"), hosts),
+                 QStringLiteral("ghosthall"));
+        QCOMPARE(hostnameFromHostsText(QStringLiteral("127.0.0.1"), hosts),
+                 QStringLiteral("localhost"));
+        QCOMPARE(hostnameFromHostsText(QStringLiteral("::1"), hosts),
+                 QStringLiteral("ip6-localhost"));
+        QCOMPARE(hostnameFromHostsText(QStringLiteral("ghosthall"), hosts), QString());
+        QCOMPARE(hostnameFromHostsText(QStringLiteral("10.100.0.9"), hosts), QString());
+        const QString fromFile = hostnameFromHostsFile(QStringLiteral("127.0.0.1"));
+        if (!fromFile.isEmpty())
+            QVERIFY(QHostAddress(fromFile).isNull());
 
         Fixture f(numbered);
         QVERIFY(f.ok);
         const QModelIndex ix = f.settings->models()->index(0, 0);
         const QString label = f.settings->models()->data(ix, ModelListModel::LabelRole).toString();
         const QUrl url(f.settings->currentBaseUrl());
-        QVERIFY(label.startsWith(url.host() + QLatin1Char(':') + QString::number(url.port())));
+        const QString named = hostnameFromHostsFile(url.host());
+        const QString shown = named.isEmpty() ? url.host() : named;
+        QVERIFY(label.startsWith(shown + QLatin1Char(':') + QString::number(url.port())));
         QVERIFY(label.contains(QStringLiteral("Fake")));
         QVERIFY(label.endsWith(QStringLiteral(" / ") + f.settings->currentModel()));
         QCOMPARE(f.settings->currentPickerLabel(), label);

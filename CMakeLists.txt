@@ -65,6 +65,7 @@ set(CORE_SOURCES
     src/mcp/McpConfig.h
     src/compact/Compactor.cpp
     src/compact/Compactor.h
+    src/models/ModelPicker.cpp
     src/import/ClaudeChatMerge.cpp
     src/import/ClaudeChatMerge.h
     src/skills/Skills.cpp
