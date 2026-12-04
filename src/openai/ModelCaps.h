@@ -24,7 +24,7 @@ QUrl ollamaPsUrl(const QString &baseUrl);
 QString explainServerError(const QString &error, const QString &backendName, const QString &model);
 
 // A chat template that names the levels it accepts, as in
-// reasoning_effort "medium" is not supported ..., supported levels low, high, xhigh.
+// reasoning_effort "medium" is not supported ..., supported levels: low, high, xhigh.
 // Empty when `error` is not that refusal.
 struct EffortRejection
 {
@@ -32,4 +32,14 @@ struct EffortRejection
     QStringList supported;
 };
 EffortRejection effortRejectionFromError(const QString &error);
+
+// llama.cpp /props for the loaded model. Empty when the body has no
+// chat_template_caps.reasoning_effort_levels.
+struct TemplateEfforts
+{
+    QString model;
+    QStringList levels;
+};
+TemplateEfforts templateEffortsFromLlamaProps(const QByteArray &json);
+QUrl llamaPropsUrl(const QString &baseUrl);
 int loadedContextFromOllamaPs(const QByteArray &json, const QString &model);

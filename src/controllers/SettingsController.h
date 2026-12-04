@@ -134,10 +134,17 @@ public:
     static QString effortLabel(const QString &mode);
     // Levels this model accepts. Unset means low, medium, and high.
     QStringList acceptedEffortsFor(const QString &backendId, const QString &model) const;
+    // Levels the server named. Empty when it has not said, and then any known
+    // level can be turned on.
+    QStringList serverEffortsFor(const QString &backendId, const QString &model) const;
     Q_INVOKABLE void setEffortAccepted(const QString &backendId, const QString &model,
                                        const QString &level, bool on);
     // Replace the accepted set. Unknown names are dropped. An empty list is ignored.
     void setAcceptedEfforts(const QString &backendId, const QString &model,
+                            const QStringList &levels);
+    // Levels the server reported for this model. With nothing saved, this list
+    // is stored. A saved list only loses levels the server left out.
+    void applyServerEfforts(const QString &backendId, const QString &model,
                             const QStringList &levels);
     // The default for new chats, or empty when the stored one is not accepted.
     Q_INVOKABLE QString defaultThinkingFor(const QString &backendId, const QString &model) const;
@@ -298,6 +305,7 @@ private:
     QString reasoningKeyFor(const QString &backendId, const QString &model) const;
     QString thinkDefaultKeyFor(const QString &backendId, const QString &model) const;
     QString effortKeyFor(const QString &backendId, const QString &model) const;
+    QString effortServerKeyFor(const QString &backendId, const QString &model) const;
     QString storedThinkingDefault(const QString &backendId, const QString &model) const;
     void refreshEffortRow(const QString &backendId, const QString &model);
     QString contextKey() const;

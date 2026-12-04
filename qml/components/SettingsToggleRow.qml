@@ -29,14 +29,14 @@ RowLayout {
         }
     }
     Rectangle {
-        width: 44
-        height: 26
-        radius: 13
+        width: 35
+        height: 21
+        radius: 10
         color: root.checked ? Theme.text : Theme.hover
         Rectangle {
-            width: 22
-            height: 22
-            radius: 11
+            width: 17
+            height: 17
+            radius: 8
             y: 2
             x: root.checked ? parent.width - width - 2 : 2
             color: root.checked ? Theme.bg : Theme.muted

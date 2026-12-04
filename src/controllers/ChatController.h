@@ -387,6 +387,8 @@ private:
     QString m_genModel;
     QString m_genBackendId;
     QString m_genThinking;
+    // The template named its levels after this turn was sent. One resend, then stop.
+    bool m_effortRetried = false;
     QVector<ChatMessage> m_genMessages;
     bool m_webSearch = true;
     // Connections to the current image generation job so later jobs

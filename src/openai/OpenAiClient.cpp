@@ -264,6 +264,34 @@ void OpenAiClient::probeLoadedContext(const QString &baseUrl, const QString &api
     });
 }
 
+void OpenAiClient::probeTemplateEfforts(const QString &baseUrl, const QString &apiKey,
+                                       const QString &backendId)
+{
+    if (backendId.isEmpty() || baseUrl.trimmed().isEmpty())
+    {
+        return;
+    }
+    QNetworkRequest nreq(llamaPropsUrl(baseUrl));
+    applyAuth(&nreq, apiKey, {});
+    nreq.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+    nreq.setTransferTimeout(5000);
+    QNetworkReply *reply = m_nam.get(nreq);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, backendId]()
+    {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError)
+        {
+            return;
+        }
+        const TemplateEfforts got = templateEffortsFromLlamaProps(reply->readAll());
+        if (got.model.isEmpty() || got.levels.isEmpty())
+        {
+            return;
+        }
+        emit templateEffortsProbed(backendId, got.model, got.levels);
+    });
+}
+
 void OpenAiClient::detectOllama(const QString &baseUrl, const QString &apiKey, const QString &backendId)
 {
     if (baseUrl.trimmed().isEmpty())

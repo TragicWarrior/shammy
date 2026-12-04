@@ -3892,7 +3892,7 @@ private slots:
         const QString model = QStringLiteral("test-model");
         const QString err = QStringLiteral(
             "reasoning_effort \"medium\" is not supported by the chat template, "
-            "supported levels low, high, xhigh");
+            "supported levels: low, high, xhigh");
         struct Clear
         {
             QString backend;
@@ -3923,10 +3923,13 @@ private slots:
         s.setDefaultThinkingFor(clear.backend, model, QStringLiteral("medium"));
         f.chat->newChat();
         QVERIFY(f.say(QStringLiteral("hello")));
+        QCOMPARE(f.ai.requests.size(), 2);
         QCOMPARE(f.ai.requests.first().value(QStringLiteral("reasoning_effort")).toString(),
                  QStringLiteral("medium"));
-        QVERIFY2(f.chat->errorBanner().contains(QLatin1String("will not send \"medium\"")),
-                 qPrintable(f.chat->errorBanner()));
+        QCOMPARE(f.ai.requests.last().value(QStringLiteral("reasoning_effort")).toString(),
+                 QStringLiteral("none"));
+        QCOMPARE(f.chat->errorBanner(), QString());
+        QCOMPARE(f.chat->messages()->all().last().content, QStringLiteral("ok"));
         QCOMPARE(s.acceptedEffortsFor(clear.backend, model),
                  (QStringList{QStringLiteral("low"), QStringLiteral("high"),
                               QStringLiteral("xhigh")}));
@@ -3938,6 +3941,61 @@ private slots:
                  QStringLiteral("none"));
         QCOMPARE(f.store.conversation(f.chat->conversationId()).reasoningEffort,
                  QStringLiteral("medium"));
+    }
+
+    void serverEffortLevelsApplyPerHost()
+    {
+        const QString model = QStringLiteral("test-model");
+        const QStringList server{QStringLiteral("low"), QStringLiteral("high"),
+                                 QStringLiteral("xhigh")};
+        struct Clear
+        {
+            QString backend;
+            QString model;
+            ~Clear()
+            {
+                QSettings qs;
+                const QString tail = backend + QLatin1Char('/') + model;
+                qs.remove(QStringLiteral("modelEffort/") + tail);
+                qs.remove(QStringLiteral("modelEffortServer/") + tail);
+                qs.remove(QStringLiteral("modelEffort/other-backend/") + model);
+                qs.sync();
+            }
+        } clear{QString(), model};
+
+        Fixture f(numbered);
+        QVERIFY(f.ok);
+        SettingsController &s = *f.settings;
+        clear.backend = s.currentBackendId();
+
+        // Nothing saved yet: this host takes the server's list. The other host
+        // keeps the default, which still includes medium.
+        s.applyServerEfforts(clear.backend, model, server);
+        QCOMPARE(s.acceptedEffortsFor(clear.backend, model), server);
+        QVERIFY(s.acceptedEffortsFor(QStringLiteral("other-backend"), model)
+                    .contains(QStringLiteral("medium")));
+        QVERIFY(!s.acceptedEffortsFor(QStringLiteral("other-backend"), model)
+                    .contains(QStringLiteral("xhigh")));
+
+        // A level the user turned off stays off when the server is asked again.
+        s.setEffortAccepted(clear.backend, model, QStringLiteral("xhigh"), false);
+        s.applyServerEfforts(clear.backend, model, server);
+        QCOMPARE(s.acceptedEffortsFor(clear.backend, model),
+                 (QStringList{QStringLiteral("low"), QStringLiteral("high")}));
+
+        // Medium is not permitted, so it cannot be turned on. XHigh still can.
+        s.setEffortAccepted(clear.backend, model, QStringLiteral("medium"), true);
+        QVERIFY(!s.acceptedEffortsFor(clear.backend, model).contains(QStringLiteral("medium")));
+        s.setEffortAccepted(clear.backend, model, QStringLiteral("xhigh"), true);
+        QCOMPARE(s.acceptedEffortsFor(clear.backend, model), server);
+        // A host the server has not described can still choose Medium.
+        s.setEffortAccepted(QStringLiteral("other-backend"), model, QStringLiteral("medium"),
+                            false);
+        QVERIFY(!s.acceptedEffortsFor(QStringLiteral("other-backend"), model)
+                    .contains(QStringLiteral("medium")));
+        s.setEffortAccepted(QStringLiteral("other-backend"), model, QStringLiteral("medium"), true);
+        QVERIFY(s.acceptedEffortsFor(QStringLiteral("other-backend"), model)
+                    .contains(QStringLiteral("medium")));
     }
 };
 

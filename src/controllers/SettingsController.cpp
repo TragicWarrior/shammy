@@ -113,6 +113,24 @@ SettingsController::SettingsController(Store *store, OpenAiClient *client, QObje
                     m_modelsError = errs.join(QLatin1Char('\n'));
                     emit modelsErrorChanged();
                 }
+                const Backend b = m_store->backend(backendId);
+                if (!b.baseUrl.trimmed().isEmpty())
+                {
+                    m_client->probeTemplateEfforts(b.baseUrl, b.apiKey, backendId);
+                }
+            });
+    connect(m_client, &OpenAiClient::templateEffortsProbed, this,
+            [this](const QString &backendId, const QString &model, const QStringList &levels)
+            {
+                const QStringList ids = m_backendModels.value(backendId);
+                for (const QString &id : ids)
+                {
+                    if (id.compare(model, Qt::CaseInsensitive) == 0)
+                    {
+                        applyServerEfforts(backendId, id, levels);
+                        return;
+                    }
+                }
             });
     connect(m_client, &OpenAiClient::modelProbed, this, &SettingsController::onModelProbed);
     connect(m_client, &OpenAiClient::ollamaDetected, this, [this](const QString &backendId, bool isOllama)
@@ -499,6 +517,12 @@ QString SettingsController::effortKeyFor(const QString &backendId, const QString
     return QStringLiteral("modelEffort/%1/%2").arg(backendId, model);
 }
 
+QString SettingsController::effortServerKeyFor(const QString &backendId,
+                                               const QString &model) const
+{
+    return QStringLiteral("modelEffortServer/%1/%2").arg(backendId, model);
+}
+
 QStringList SettingsController::acceptedEffortsFor(const QString &backendId,
                                                    const QString &model) const
 {
@@ -510,6 +534,31 @@ QStringList SettingsController::acceptedEffortsFor(const QString &backendId,
     if (!m_qs.contains(key))
     {
         return kDefaultEfforts;
+    }
+    const QStringList parts = m_qs.value(key).toString().split(QLatin1Char(','),
+                                                               Qt::SkipEmptyParts);
+    QStringList ordered;
+    for (const QString &known : kEffortLevels)
+    {
+        if (parts.contains(known))
+        {
+            ordered.append(known);
+        }
+    }
+    return ordered;
+}
+
+QStringList SettingsController::serverEffortsFor(const QString &backendId,
+                                                 const QString &model) const
+{
+    if (backendId.isEmpty() || model.isEmpty())
+    {
+        return {};
+    }
+    const QString key = effortServerKeyFor(backendId, model);
+    if (!m_qs.contains(key))
+    {
+        return {};
     }
     const QStringList parts = m_qs.value(key).toString().split(QLatin1Char(','),
                                                                Qt::SkipEmptyParts);
@@ -543,6 +592,12 @@ void SettingsController::setEffortAccepted(const QString &backendId, const QStri
     }
     if (on)
     {
+        // A level the server left out stays off. No server list means any level.
+        const QStringList permitted = serverEffortsFor(backendId, model);
+        if (!permitted.isEmpty() && !permitted.contains(token))
+        {
+            return;
+        }
         cur.append(token);
     }
     else
@@ -592,6 +647,54 @@ void SettingsController::setAcceptedEfforts(const QString &backendId, const QStr
         emit effortChoicesChanged();
         emit defaultThinkingModeChanged();
     }
+}
+
+void SettingsController::applyServerEfforts(const QString &backendId, const QString &model,
+                                            const QStringList &levels)
+{
+    if (backendId.isEmpty() || model.isEmpty() || levels.isEmpty())
+    {
+        return;
+    }
+    QStringList reported;
+    for (const QString &known : kEffortLevels)
+    {
+        if (levels.contains(known, Qt::CaseInsensitive))
+        {
+            reported.append(known);
+        }
+    }
+    if (reported.isEmpty())
+    {
+        return;
+    }
+    m_qs.setValue(effortServerKeyFor(backendId, model), reported.join(QLatin1Char(',')));
+    const QString key = effortKeyFor(backendId, model);
+    if (!m_qs.contains(key))
+    {
+        setAcceptedEfforts(backendId, model, reported);
+        return;
+    }
+    // Keep a level the user turned off. Drop one the server does not list.
+    const QStringList cur = acceptedEffortsFor(backendId, model);
+    QStringList kept;
+    for (const QString &level : cur)
+    {
+        if (reported.contains(level))
+        {
+            kept.append(level);
+        }
+    }
+    if (kept.isEmpty())
+    {
+        setAcceptedEfforts(backendId, model, reported);
+        return;
+    }
+    if (kept != cur)
+    {
+        setAcceptedEfforts(backendId, model, kept);
+    }
+    refreshEffortRow(backendId, model);
 }
 
 QString SettingsController::storedThinkingDefault(const QString &backendId,
@@ -702,7 +805,8 @@ void SettingsController::refreshEffortRow(const QString &backendId, const QStrin
         return;
     }
     const QString levels = acceptedEffortsFor(backendId, model).join(QLatin1Char(','));
-    m_models.updateEffort(row, levels, defaultThinkingFor(backendId, model));
+    const QString permitted = serverEffortsFor(backendId, model).join(QLatin1Char(','));
+    m_models.updateEffort(row, levels, defaultThinkingFor(backendId, model), permitted);
 }
 
 QString SettingsController::reasoningEffort() const
@@ -1443,6 +1547,7 @@ void SettingsController::rebuildModelList(bool complete)
             e.contextLabel = formatContextSize(e.context);
             e.effortLevels = acceptedEffortsFor(b.id, m).join(QLatin1Char(','));
             e.effortDefault = defaultThinkingFor(b.id, m);
+            e.effortPermitted = serverEffortsFor(b.id, m).join(QLatin1Char(','));
             e.hidden = modelHidden(b.id, m);
             entries.append(e);
         }

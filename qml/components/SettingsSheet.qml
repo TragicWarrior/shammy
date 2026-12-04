@@ -169,6 +169,77 @@ Popup {
     }
     }
 
+    // About 80% of the Basic style handle, so sampling rows match the other controls.
+    component SamplingSlider: Slider {
+        id: sampling
+        padding: 5
+        handle: Rectangle {
+            x: sampling.leftPadding + sampling.visualPosition
+               * (sampling.availableWidth - width)
+            y: sampling.topPadding + (sampling.availableHeight - height) / 2
+            implicitWidth: 22
+            implicitHeight: 22
+            radius: 11
+            color: sampling.pressed ? sampling.palette.light : sampling.palette.window
+            border.width: sampling.visualFocus ? 2 : 1
+            border.color: {
+                if (sampling.activeFocus)
+                    return sampling.palette.highlight
+                const hi = Qt.styleHints.accessibility.contrastPreference
+                if (hi !== Qt.HighContrast)
+                    return sampling.enabled ? sampling.palette.mid
+                                            : sampling.palette.midlight
+                return sampling.enabled ? sampling.palette.windowText
+                                         : sampling.palette.mid
+            }
+        }
+    }
+
+    // About 80% of the Basic style switch.
+    component ConfigSwitch: Switch {
+        id: configSwitch
+        padding: 5
+        indicator: Rectangle {
+            implicitWidth: 45
+            implicitHeight: 22
+            x: configSwitch.text
+               ? (configSwitch.mirrored
+                  ? configSwitch.width - width - configSwitch.rightPadding
+                  : configSwitch.leftPadding)
+               : configSwitch.leftPadding
+                 + (configSwitch.availableWidth - width) / 2
+            y: configSwitch.topPadding
+               + (configSwitch.availableHeight - height) / 2
+            radius: 6
+            color: configSwitch.checked ? configSwitch.palette.dark
+                                         : configSwitch.palette.midlight
+            Rectangle {
+                x: Math.max(0, Math.min(parent.width - width,
+                           configSwitch.visualPosition * parent.width - width / 2))
+                y: (parent.height - height) / 2
+                width: 22
+                height: 22
+                radius: 11
+                color: configSwitch.down ? configSwitch.palette.light
+                                          : configSwitch.palette.window
+                border.width: configSwitch.visualFocus ? 2 : 1
+                border.color: {
+                    if (configSwitch.visualFocus)
+                        return configSwitch.palette.highlight
+                    const hi = Qt.styleHints.accessibility.contrastPreference
+                    if (hi !== Qt.HighContrast)
+                        return configSwitch.enabled ? configSwitch.palette.mid
+                                                     : configSwitch.palette.midlight
+                    return configSwitch.palette.windowText
+                }
+                Behavior on x {
+                    enabled: !configSwitch.down
+                    SmoothedAnimation { velocity: 200 }
+                }
+            }
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -279,16 +350,16 @@ Popup {
                                 ]
                                 Rectangle {
                                     required property var modelData
-                                    width: modeLab.implicitWidth + 24
-                                    height: 32
-                                    radius: 16
+                                    width: modeLab.implicitWidth + 20
+                                    height: 26
+                                    radius: 13
                                     color: draft.darkTheme === modelData.dark ? Theme.text : Theme.hover
                                     Text {
                                         id: modeLab
                                         anchors.centerIn: parent
                                         text: modelData.label
                                         color: draft.darkTheme === modelData.dark ? Theme.bg : Theme.text
-                                        font.pixelSize: 13
+                                        font.pixelSize: 11
                                     }
                                     MouseArea {
                                         anchors.fill: parent
@@ -390,7 +461,7 @@ Popup {
                             Layout.leftMargin: 24
                             Layout.rightMargin: 24
                             Text { text: "Temperature " + draft.temperature.toFixed(2); color: Theme.text; Layout.preferredWidth: 160 }
-                            Slider {
+                            SamplingSlider {
                                 Layout.fillWidth: true
                                 from: 0; to: 2; value: draft.temperature
                                 onMoved: draft.temperature = value
@@ -401,7 +472,7 @@ Popup {
                             Layout.leftMargin: 24
                             Layout.rightMargin: 24
                             Text { text: "Top-p " + draft.topP.toFixed(2); color: Theme.text; Layout.preferredWidth: 160 }
-                            Slider {
+                            SamplingSlider {
                                 Layout.fillWidth: true
                                 from: 0; to: 1; value: draft.topP
                                 onMoved: draft.topP = value
@@ -439,16 +510,16 @@ Popup {
                         }
                         Rectangle {
                             Layout.leftMargin: 24
-                            width: webEnLab.implicitWidth + 24
-                            height: 32
-                            radius: 16
+                            width: webEnLab.implicitWidth + 20
+                            height: 26
+                            radius: 13
                             color: draft.webSearchEnabled ? Theme.text : Theme.hover
                             Text {
                                 id: webEnLab
                                 anchors.centerIn: parent
                                 text: draft.webSearchEnabled ? "Enabled" : "Disabled"
                                 color: draft.webSearchEnabled ? Theme.bg : Theme.text
-                                font.pixelSize: 13
+                                font.pixelSize: 11
                             }
                             MouseArea {
                                 anchors.fill: parent
@@ -473,16 +544,16 @@ Popup {
                                 ]
                                 Rectangle {
                                     required property var modelData
-                                    width: webProvLab.implicitWidth + 24
-                                    height: 32
-                                    radius: 16
+                                    width: webProvLab.implicitWidth + 20
+                                    height: 26
+                                    radius: 13
                                     color: draft.webSearchProvider === modelData.id ? Theme.text : Theme.hover
                                     Text {
                                         id: webProvLab
                                         anchors.centerIn: parent
                                         text: modelData.label
                                         color: draft.webSearchProvider === modelData.id ? Theme.bg : Theme.text
-                                        font.pixelSize: 13
+                                        font.pixelSize: 11
                                     }
                                     MouseArea {
                                         anchors.fill: parent
@@ -686,7 +757,7 @@ Popup {
                                             text: name
                                             onTextEdited: draftBackends.setProperty(index, "name", text)
                                         }
-                                        Switch {
+                                        ConfigSwitch {
                                             id: enToggle
                                             checked: !!draftBackends.get(index).enabled
                                             onToggled: draftBackends.setProperty(index, "enabled", checked)
@@ -805,6 +876,7 @@ Popup {
                                 required property string contextLabel
                                 required property string effortLevels
                                 required property string effortDefault
+                                required property string effortPermitted
                                 required property bool hidden
                                 Layout.fillWidth: true
                                 Layout.leftMargin: 24
@@ -863,7 +935,7 @@ Popup {
                                         spacing: 8
                                         Flow {
                                             Layout.fillWidth: true
-                                            spacing: 8
+                                            spacing: 12
                                             Repeater {
                                                 model: [
                                                     { feat: "vision", label: "Vision", on: capVision },
@@ -871,23 +943,36 @@ Popup {
                                                     { feat: "thinking", label: "Thinking", on: capThinking },
                                                     { feat: "audio", label: "Audio", on: capAudio }
                                                 ]
-                                                Rectangle {
+                                                Row {
                                                     required property var modelData
-                                                    width: chipLab.implicitWidth + 26
-                                                    height: 30
-                                                    radius: 15
-                                                    color: modelData.on ? Theme.text : Theme.hover
+                                                    spacing: 6
+                                                    height: 21
                                                     Text {
-                                                        id: chipLab
-                                                        anchors.centerIn: parent
+                                                        anchors.verticalCenter: parent.verticalCenter
                                                         text: modelData.label
-                                                        color: modelData.on ? Theme.bg : Theme.text
-                                                        font.pixelSize: 12
+                                                        color: Theme.text
+                                                        font.pixelSize: 11
                                                     }
-                                                    MouseArea {
-                                                        anchors.fill: parent
-                                                        cursorShape: Qt.PointingHandCursor
-                                                        onClicked: settings.setModelCap(backendId, name, modelData.feat, !modelData.on)
+                                                    Rectangle {
+                                                        width: 35
+                                                        height: 21
+                                                        radius: 10
+                                                        color: modelData.on ? Theme.text : Theme.hover
+                                                        Rectangle {
+                                                            width: 17
+                                                            height: 17
+                                                            radius: 8
+                                                            y: 2
+                                                            x: modelData.on ? parent.width - width - 2 : 2
+                                                            color: modelData.on ? Theme.bg : Theme.muted
+                                                        }
+                                                        MouseArea {
+                                                            anchors.fill: parent
+                                                            cursorShape: Qt.PointingHandCursor
+                                                            onClicked: settings.setModelCap(backendId, name,
+                                                                                            modelData.feat,
+                                                                                            !modelData.on)
+                                                        }
                                                     }
                                                 }
                                             }
@@ -895,16 +980,16 @@ Popup {
                                         // Kept out of the model picker, so it cannot be chosen by mistake.
                                         Rectangle {
                                             Layout.alignment: Qt.AlignRight | Qt.AlignTop
-                                            Layout.preferredWidth: hideLab.implicitWidth + 26
-                                            Layout.preferredHeight: 30
-                                            radius: 15
+                                            Layout.preferredWidth: hideLab.implicitWidth + 21
+                                            Layout.preferredHeight: 24
+                                            radius: 12
                                             color: hidden ? Theme.text : Theme.hover
                                             Text {
                                                 id: hideLab
                                                 anchors.centerIn: parent
                                                 text: "Hide from selection"
                                                 color: hidden ? Theme.bg : Theme.text
-                                                font.pixelSize: 12
+                                                font.pixelSize: 11
                                             }
                                             MouseArea {
                                                 anchors.fill: parent
@@ -920,6 +1005,11 @@ Popup {
                                         spacing: 8
                                         readonly property var accepted: effortLevels.length === 0 ? []
                                                                                                   : effortLevels.split(",")
+                                        function levelPermitted(value) {
+                                            if (effortPermitted.length === 0)
+                                                return true
+                                            return effortPermitted.split(",").indexOf(value) >= 0
+                                        }
                                         readonly property var defaultChoices: {
                                             const out = [{ value: "", label: "Off" }]
                                             const catalog = settings.effortCatalog
@@ -937,28 +1027,44 @@ Popup {
                                                 color: Theme.muted
                                                 font.pixelSize: 11
                                                 width: 52
-                                                height: 28
+                                                height: 22
                                                 verticalAlignment: Text.AlignVCenter
                                             }
                                             Repeater {
                                                 model: settings.effortCatalog
                                                 Rectangle {
                                                     required property var modelData
-                                                    readonly property bool on: effortCol.accepted.indexOf(modelData.value) >= 0
-                                                    width: effortLab.implicitWidth + 22
-                                                    height: 28
-                                                    radius: 14
+                                                    readonly property bool permitted: {
+                                                        return effortCol.levelPermitted(
+                                                            modelData.value)
+                                                    }
+                                                    readonly property bool on: {
+                                                        const levels = effortCol.accepted
+                                                        return permitted && levels.indexOf(modelData.value) >= 0
+                                                    }
+                                                    width: effortLab.implicitWidth + 18
+                                                    height: 22
+                                                    radius: 11
                                                     color: on ? Theme.text : Theme.hover
                                                     Text {
                                                         id: effortLab
                                                         anchors.centerIn: parent
                                                         text: modelData.label
-                                                        color: on ? Theme.bg : Theme.text
-                                                        font.pixelSize: 12
+                                                        color: {
+                                                            if (!permitted)
+                                                                return Theme.muted
+                                                            return on ? Theme.bg : Theme.text
+                                                        }
+                                                        font.pixelSize: 11
                                                     }
                                                     MouseArea {
                                                         anchors.fill: parent
-                                                        cursorShape: Qt.PointingHandCursor
+                                                        enabled: permitted
+                                                        cursorShape: {
+                                                            if (permitted)
+                                                                return Qt.PointingHandCursor
+                                                            return Qt.ArrowCursor
+                                                        }
                                                         onClicked: settings.setEffortAccepted(backendId, name,
                                                                                               modelData.value, !on)
                                                     }
@@ -973,7 +1079,7 @@ Popup {
                                                 color: Theme.muted
                                                 font.pixelSize: 11
                                                 width: 52
-                                                height: 28
+                                                height: 22
                                                 verticalAlignment: Text.AlignVCenter
                                             }
                                             Repeater {
@@ -981,16 +1087,16 @@ Popup {
                                                 Rectangle {
                                                     required property var modelData
                                                     readonly property bool on: effortDefault === modelData.value
-                                                    width: defaultLab.implicitWidth + 22
-                                                    height: 28
-                                                    radius: 14
+                                                    width: defaultLab.implicitWidth + 18
+                                                    height: 22
+                                                    radius: 11
                                                     color: on ? Theme.text : Theme.hover
                                                     Text {
                                                         id: defaultLab
                                                         anchors.centerIn: parent
                                                         text: modelData.label
                                                         color: on ? Theme.bg : Theme.text
-                                                        font.pixelSize: 12
+                                                        font.pixelSize: 11
                                                     }
                                                     MouseArea {
                                                         anchors.fill: parent
@@ -1066,7 +1172,7 @@ Popup {
                                     spacing: 6
                                     RowLayout {
                                         Layout.fillWidth: true
-                                        Switch {
+                                        ConfigSwitch {
                                             checked: enabled
                                             onToggled: draftMcp.setProperty(index, "enabled", checked)
                                         }
@@ -1429,17 +1535,21 @@ Popup {
                                     Slider {
                                         id: compactSlider
                                         Layout.fillWidth: true
+                                        padding: 5
                                         from: 20
                                         to: 90
                                         stepSize: 1
                                         value: draft.compactionThreshold
                                         onMoved: draft.compactionThreshold = Math.min(90, Math.round(value))
                                         handle: Rectangle {
-                                            x: compactSlider.leftPadding + compactSlider.visualPosition * (compactSlider.availableWidth - width)
-                                            y: compactSlider.topPadding + (compactSlider.availableHeight - height) / 2
-                                            implicitWidth: 18
-                                            implicitHeight: 18
-                                            radius: 9
+                                            x: compactSlider.leftPadding
+                                               + compactSlider.visualPosition
+                                               * (compactSlider.availableWidth - width)
+                                            y: compactSlider.topPadding
+                                               + (compactSlider.availableHeight - height) / 2
+                                            implicitWidth: 14
+                                            implicitHeight: 14
+                                            radius: 7
                                             color: {
                                                 const p = draft.compactionThreshold
                                                 if (p < 80)
@@ -1521,24 +1631,24 @@ Popup {
                                     }
                                     Rectangle {
                                         visible: officeCol.autodetected
-                                        width: officeAutoLab.implicitWidth + 16
-                                        height: 20
-                                        radius: 10
+                                        width: officeAutoLab.implicitWidth + 13
+                                        height: 16
+                                        radius: 8
                                         color: Theme.text
                                         Text {
                                             id: officeAutoLab
                                             anchors.centerIn: parent
                                             text: "Autodetected"
                                             color: Theme.bg
-                                            font.pixelSize: 11
+                                            font.pixelSize: 10
                                             font.weight: Font.DemiBold
                                         }
                                     }
                                     Rectangle {
                                         visible: officeCol.customOk
-                                        width: officeCustomLab.implicitWidth + 16
-                                        height: 20
-                                        radius: 10
+                                        width: officeCustomLab.implicitWidth + 13
+                                        height: 16
+                                        radius: 8
                                         color: "transparent"
                                         border.color: Theme.border
                                         Text {
@@ -1546,7 +1656,7 @@ Popup {
                                             anchors.centerIn: parent
                                             text: "Custom"
                                             color: Theme.muted
-                                            font.pixelSize: 11
+                                            font.pixelSize: 10
                                             font.weight: Font.DemiBold
                                         }
                                     }
@@ -1640,24 +1750,24 @@ Popup {
                                     }
                                     Rectangle {
                                         visible: pdfCol.autodetected
-                                        width: pdfAutoLab.implicitWidth + 16
-                                        height: 20
-                                        radius: 10
+                                        width: pdfAutoLab.implicitWidth + 13
+                                        height: 16
+                                        radius: 8
                                         color: Theme.text
                                         Text {
                                             id: pdfAutoLab
                                             anchors.centerIn: parent
                                             text: "Autodetected"
                                             color: Theme.bg
-                                            font.pixelSize: 11
+                                            font.pixelSize: 10
                                             font.weight: Font.DemiBold
                                         }
                                     }
                                     Rectangle {
                                         visible: pdfCol.customOk
-                                        width: pdfCustomLab.implicitWidth + 16
-                                        height: 20
-                                        radius: 10
+                                        width: pdfCustomLab.implicitWidth + 13
+                                        height: 16
+                                        radius: 8
                                         color: "transparent"
                                         border.color: Theme.border
                                         Text {
@@ -1665,7 +1775,7 @@ Popup {
                                             anchors.centerIn: parent
                                             text: "Custom"
                                             color: Theme.muted
-                                            font.pixelSize: 11
+                                            font.pixelSize: 10
                                             font.weight: Font.DemiBold
                                         }
                                     }

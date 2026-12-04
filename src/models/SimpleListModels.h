@@ -147,6 +147,7 @@ public:
         QString contextLabel;
         QString effortLevels;  // accepted levels, comma-separated
         QString effortDefault; // effective default for new chats, empty is Off
+        QString effortPermitted; // server ceiling, empty when the server has not said
         bool hidden = false; // left out of the model picker
     };
     enum Roles
@@ -165,6 +166,7 @@ public:
         ContextLabelRole,
         EffortLevelsRole,
         EffortDefaultRole,
+        EffortPermittedRole,
         HiddenRole
     };
     explicit ModelListModel(QObject *parent = nullptr)
@@ -213,6 +215,8 @@ public:
             return e.effortLevels;
         case EffortDefaultRole:
             return e.effortDefault;
+        case EffortPermittedRole:
+            return e.effortPermitted;
         case HiddenRole:
             return e.hidden;
         default:
@@ -235,6 +239,7 @@ public:
                 {ContextLabelRole, "contextLabel"},
                 {EffortLevelsRole, "effortLevels"},
                 {EffortDefaultRole, "effortDefault"},
+                {EffortPermittedRole, "effortPermitted"},
                 {HiddenRole, "hidden"}};
     }
     void updateContext(int row, int context, const QString &label)
@@ -248,21 +253,24 @@ public:
         const QModelIndex ix = index(row);
         emit dataChanged(ix, ix, {ContextRole, ContextLabelRole});
     }
-    void updateEffort(int row, const QString &levels, const QString &effortDefault)
+    void updateEffort(int row, const QString &levels, const QString &effortDefault,
+                      const QString &effortPermitted)
     {
         if (row < 0 || row >= m_items.size())
         {
             return;
         }
         Entry &e = m_items[row];
-        if (e.effortLevels == levels && e.effortDefault == effortDefault)
+        if (e.effortLevels == levels && e.effortDefault == effortDefault
+            && e.effortPermitted == effortPermitted)
         {
             return;
         }
         e.effortLevels = levels;
         e.effortDefault = effortDefault;
+        e.effortPermitted = effortPermitted;
         const QModelIndex ix = index(row);
-        emit dataChanged(ix, ix, {EffortLevelsRole, EffortDefaultRole});
+        emit dataChanged(ix, ix, {EffortLevelsRole, EffortDefaultRole, EffortPermittedRole});
     }
     void updateHidden(int row, bool hidden)
     {

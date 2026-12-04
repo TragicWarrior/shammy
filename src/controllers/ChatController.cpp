@@ -1854,6 +1854,7 @@ void ChatController::startGeneration()
         m_genModel = m_settings->currentModel();
         m_genBackendId = m_settings->currentBackendId();
         m_genThinking = activeThinkingMode();
+        m_effortRetried = false;
         emit generatingConversationChanged();
     }
     m_streaming = m_genAttached;
@@ -2488,6 +2489,24 @@ void ChatController::onFailed(const QString &err)
     if (!rejected.supported.isEmpty())
     {
         m_settings->setAcceptedEfforts(m_genBackendId, m_genModel, rejected.supported);
+    }
+    // This turn already went out with the rejected level. Send it once more
+    // with the level this model accepts (often none). The timer waits until
+    // the client has dropped the reply that just failed.
+    const QString next = activeThinkingMode();
+    if (!rejected.supported.isEmpty() && m_genThinking != next && !m_effortRetried)
+    {
+        m_effortRetried = true;
+        m_genThinking = next;
+        QTimer::singleShot(0, this, [this]()
+        {
+            if (m_genConvId.isEmpty())
+            {
+                return;
+            }
+            startGeneration();
+        });
+        return;
     }
     if (m_genAttached)
     {
