@@ -27,11 +27,17 @@ class SettingsController : public QObject
     Q_PROPERTY(int currentModelIndex READ currentModelIndex NOTIFY currentModelIndexChanged)
     Q_PROPERTY(bool anyModelThinking READ anyModelThinking NOTIFY modelsChanged)
     Q_PROPERTY(QString currentBackendName READ currentBackendName NOTIFY currentBackendIdChanged)
+    // The closed model picker. Same text as the row: server, then model.
+    Q_PROPERTY(QString currentPickerLabel READ currentPickerLabel NOTIFY currentModelIndexChanged)
     Q_PROPERTY(QString currentBaseUrl READ currentBaseUrl NOTIFY currentBackendIdChanged)
     Q_PROPERTY(double temperature READ temperature WRITE setTemperature NOTIFY samplingChanged)
     Q_PROPERTY(double topP READ topP WRITE setTopP NOTIFY samplingChanged)
     Q_PROPERTY(int maxTokens READ maxTokens WRITE setMaxTokens NOTIFY samplingChanged)
     Q_PROPERTY(QString defaultThinkingMode READ defaultThinkingMode WRITE setDefaultThinkingMode NOTIFY defaultThinkingModeChanged)
+    // Off plus the levels the current model accepts. The chat menu uses this.
+    Q_PROPERTY(QVariantList thinkingChoices READ thinkingChoices NOTIFY effortChoicesChanged)
+    // Every known level, in order: low, medium, high, xhigh.
+    Q_PROPERTY(QVariantList effortCatalog READ effortCatalog CONSTANT)
     Q_PROPERTY(int contextSize READ contextSize WRITE setContextSize NOTIFY contextSizeChanged)
     Q_PROPERTY(QString contextSizeLabel READ contextSizeLabel NOTIFY contextSizeChanged)
     // The context size the server really loaded the current model with, when it
@@ -107,6 +113,7 @@ public:
     bool hasModel(const QString &name) const;
     QString availableModel(const QString &preferred = {}) const;
     QString currentBackendName() const;
+    QString currentPickerLabel() const;
     QString currentBaseUrl() const;
     Backend currentBackend() const;
     // True once the backend has answered Ollama's /api/version: chats then go
@@ -121,6 +128,28 @@ public:
     void setMaxTokens(int v);
     QString defaultThinkingMode() const;
     void setDefaultThinkingMode(const QString &mode);
+    QVariantList thinkingChoices() const;
+    QVariantList effortCatalog() const;
+    // "Off", "Low", "Medium", "High", or "XHigh".
+    static QString effortLabel(const QString &mode);
+    // Levels this model accepts. Unset means low, medium, and high.
+    QStringList acceptedEffortsFor(const QString &backendId, const QString &model) const;
+    // Levels the server named. Empty when it has not said, and then any known
+    // level can be turned on.
+    QStringList serverEffortsFor(const QString &backendId, const QString &model) const;
+    Q_INVOKABLE void setEffortAccepted(const QString &backendId, const QString &model,
+                                       const QString &level, bool on);
+    // Replace the accepted set. Unknown names are dropped. An empty list is ignored.
+    void setAcceptedEfforts(const QString &backendId, const QString &model,
+                            const QStringList &levels);
+    // Levels the server reported for this model. With nothing saved, this list
+    // is stored. A saved list only loses levels the server left out.
+    void applyServerEfforts(const QString &backendId, const QString &model,
+                            const QStringList &levels);
+    // The default for new chats, or empty when the stored one is not accepted.
+    Q_INVOKABLE QString defaultThinkingFor(const QString &backendId, const QString &model) const;
+    Q_INVOKABLE void setDefaultThinkingFor(const QString &backendId, const QString &model,
+                                           const QString &mode);
     QString reasoningEffort() const;
     int contextSize() const;
     // The context window configured for a specific backend and model, in tokens.
@@ -247,6 +276,7 @@ signals:
     void modelsChanged();
     void samplingChanged();
     void defaultThinkingModeChanged();
+    void effortChoicesChanged();
     void contextSizeChanged();
     void contextWarningChanged();
     void darkThemeChanged();
@@ -272,8 +302,12 @@ signals:
 private:
     void reloadBackends();
     void rebuildModelList(bool complete);
-    QString reasoningKey() const;
-    QString thinkDefaultKey() const;
+    QString reasoningKeyFor(const QString &backendId, const QString &model) const;
+    QString thinkDefaultKeyFor(const QString &backendId, const QString &model) const;
+    QString effortKeyFor(const QString &backendId, const QString &model) const;
+    QString effortServerKeyFor(const QString &backendId, const QString &model) const;
+    QString storedThinkingDefault(const QString &backendId, const QString &model) const;
+    void refreshEffortRow(const QString &backendId, const QString &model);
     QString contextKey() const;
     QString contextKeyFor(const QString &backendId, const QString &model) const;
     QString capUserKey(const QString &feat) const;

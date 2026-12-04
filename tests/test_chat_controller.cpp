@@ -21,6 +21,7 @@
 #include <QStandardPaths>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QUrl>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -1902,6 +1903,72 @@ private slots:
         QCOMPARE(f.chat->messages()->all().last().content, QStringLiteral("recovered"));
     }
 
+    void pickerLabelNamesTheServer()
+    {
+        // Same model name, same backend name, two hosts.
+        QCOMPARE(modelPickerLabel(QStringLiteral("llama.cpp"),
+                                  QStringLiteral("http://10.100.0.5:8080/v1"),
+                                  QStringLiteral("qwen3")),
+                 QStringLiteral("10.100.0.5:8080 · llama.cpp / qwen3"));
+        QCOMPARE(modelPickerLabel(QStringLiteral("llama.cpp"),
+                                  QStringLiteral("http://10.100.0.6:8080/v1"),
+                                  QStringLiteral("qwen3")),
+                 QStringLiteral("10.100.0.6:8080 · llama.cpp / qwen3"));
+        // The name is the host: the port is enough, and the name is not repeated.
+        QCOMPARE(modelPickerLabel(QStringLiteral("ghosthall"),
+                                  QStringLiteral("http://ghosthall:8080/v1"),
+                                  QStringLiteral("qwen3")),
+                 QStringLiteral("ghosthall:8080 / qwen3"));
+        QCOMPARE(modelPickerLabel(QStringLiteral("OpenAI"),
+                                  QStringLiteral("https://api.openai.com/v1"),
+                                  QStringLiteral("gpt-4o")),
+                 QStringLiteral("api.openai.com · OpenAI / gpt-4o"));
+        QCOMPARE(modelPickerLabel(QString(), QStringLiteral("http://127.0.0.1:11434/v1"),
+                                  QStringLiteral("qwen3")),
+                 QStringLiteral("127.0.0.1:11434 / qwen3"));
+        QCOMPARE(modelPickerLabel(QStringLiteral("local"), QStringLiteral("http://[::1]:8080/v1"),
+                                  QStringLiteral("qwen3")),
+                 QStringLiteral("[::1]:8080 · local / qwen3"));
+        // A name from the hosts file replaces the address. The port stays.
+        QCOMPARE(modelPickerLabel(QStringLiteral("llama.cpp"),
+                                  QStringLiteral("http://10.100.0.5:8080/v1"),
+                                  QStringLiteral("qwen3"), QStringLiteral("ghosthall")),
+                 QStringLiteral("ghosthall:8080 · llama.cpp / qwen3"));
+        QCOMPARE(modelPickerLabel(QStringLiteral("ghosthall"),
+                                  QStringLiteral("http://10.100.0.5:8080/v1"),
+                                  QStringLiteral("qwen3"), QStringLiteral("ghosthall")),
+                 QStringLiteral("ghosthall:8080 / qwen3"));
+        const QString hosts = QStringLiteral(
+            "# comment\n"
+            "127.0.0.1 localhost\n"
+            "10.100.0.5 ghosthall ghosthall.local\n"
+            "::1 ip6-localhost\n"
+            "0:0:0:0:0:0:0:1 also-localhost\n");
+        QCOMPARE(hostnameFromHostsText(QStringLiteral("10.100.0.5"), hosts),
+                 QStringLiteral("ghosthall"));
+        QCOMPARE(hostnameFromHostsText(QStringLiteral("127.0.0.1"), hosts),
+                 QStringLiteral("localhost"));
+        QCOMPARE(hostnameFromHostsText(QStringLiteral("::1"), hosts),
+                 QStringLiteral("ip6-localhost"));
+        QCOMPARE(hostnameFromHostsText(QStringLiteral("ghosthall"), hosts), QString());
+        QCOMPARE(hostnameFromHostsText(QStringLiteral("10.100.0.9"), hosts), QString());
+        const QString fromFile = hostnameFromHostsFile(QStringLiteral("127.0.0.1"));
+        if (!fromFile.isEmpty())
+            QVERIFY(QHostAddress(fromFile).isNull());
+
+        Fixture f(numbered);
+        QVERIFY(f.ok);
+        const QModelIndex ix = f.settings->models()->index(0, 0);
+        const QString label = f.settings->models()->data(ix, ModelListModel::LabelRole).toString();
+        const QUrl url(f.settings->currentBaseUrl());
+        const QString named = hostnameFromHostsFile(url.host());
+        const QString shown = named.isEmpty() ? url.host() : named;
+        QVERIFY(label.startsWith(shown + QLatin1Char(':') + QString::number(url.port())));
+        QVERIFY(label.contains(QStringLiteral("Fake")));
+        QVERIFY(label.endsWith(QStringLiteral(" / ") + f.settings->currentModel()));
+        QCOMPARE(f.settings->currentPickerLabel(), label);
+    }
+
     // -- Models hidden from the picker ---------------------------------------------
 
     static QStringList pickerNames(SettingsController &s)
@@ -3694,6 +3761,241 @@ private slots:
         QVERIFY(f.chat->streaming());
         f.chat->stop();
         QCOMPARE(f.chat->toolActivityMessageId(), QString());
+    }
+
+    // -- Effort levels are per model. Medium stays unless that model drops it. --
+
+    void effortLevelsFollowTheModel()
+    {
+        const QString model = QStringLiteral("test-model");
+        struct Clear
+        {
+            QString backend;
+            QString model;
+            ~Clear()
+            {
+                QSettings qs;
+                const QString tail = backend + QLatin1Char('/') + model;
+                qs.remove(QStringLiteral("modelEffort/") + tail);
+                qs.remove(QStringLiteral("modelEffort/other-backend/") + model);
+                qs.remove(QStringLiteral("modelThinkDefault/") + tail);
+                qs.remove(QStringLiteral("modelReasoning/") + tail);
+                qs.remove(QStringLiteral("modelCapsUser/") + tail + QStringLiteral("/thinking"));
+                qs.sync();
+            }
+        } clear{QString(), model};
+
+        Fixture f(numbered);
+        QVERIFY(f.ok);
+        SettingsController &s = *f.settings;
+        clear.backend = s.currentBackendId();
+        const QString backend = clear.backend;
+
+        const auto choiceValues = [](const QVariantList &rows)
+        {
+            QStringList values;
+            for (const QVariant &v : rows)
+            {
+                values.append(v.toMap().value(QStringLiteral("value")).toString());
+            }
+            return values;
+        };
+
+        QCOMPARE(s.acceptedEffortsFor(backend, model),
+                 (QStringList{QStringLiteral("low"), QStringLiteral("medium"),
+                              QStringLiteral("high")}));
+        QCOMPARE(SettingsController::effortLabel(QStringLiteral("xhigh")), QStringLiteral("XHigh"));
+        QCOMPARE(SettingsController::effortLabel(QString()), QStringLiteral("Off"));
+        QCOMPARE(choiceValues(s.thinkingChoices()),
+                 (QStringList{QString(), QStringLiteral("low"), QStringLiteral("medium"),
+                              QStringLiteral("high")}));
+        QCOMPARE(s.models()->at(s.models()->indexOf(backend, model)).effortLevels,
+                 QStringLiteral("low,medium,high"));
+
+        // The old boolean meant Medium, and it is left stored when Medium is
+        // taken off this model.
+        {
+            QSettings raw;
+            raw.setValue(QStringLiteral("modelReasoning/%1/%2").arg(backend, model), true);
+            raw.sync();
+        }
+        QCOMPARE(s.defaultThinkingFor(backend, model), QStringLiteral("medium"));
+
+        s.setEffortAccepted(backend, model, QStringLiteral("medium"), false);
+        s.setEffortAccepted(backend, model, QStringLiteral("xhigh"), true);
+        QCOMPARE(s.acceptedEffortsFor(backend, model),
+                 (QStringList{QStringLiteral("low"), QStringLiteral("high"),
+                              QStringLiteral("xhigh")}));
+        QCOMPARE(s.defaultThinkingFor(backend, model), QString());
+        {
+            QSettings raw;
+            QVERIFY(!raw.contains(QStringLiteral("modelThinkDefault/%1/%2").arg(backend, model)));
+            const QString key = QStringLiteral("modelReasoning/%1/%2").arg(backend, model);
+            QCOMPARE(raw.value(key).toBool(), true);
+        }
+        QCOMPARE(choiceValues(s.thinkingChoices()),
+                 (QStringList{QString(), QStringLiteral("low"), QStringLiteral("high"),
+                              QStringLiteral("xhigh")}));
+        QCOMPARE(s.models()->at(s.models()->indexOf(backend, model)).effortDefault, QString());
+
+        // Medium comes back, and so does the old default. It was not rewritten.
+        s.setEffortAccepted(backend, model, QStringLiteral("medium"), true);
+        QCOMPARE(s.defaultThinkingFor(backend, model), QStringLiteral("medium"));
+
+        s.setDefaultThinkingFor(backend, model, QStringLiteral("high"));
+        QCOMPARE(s.defaultThinkingFor(backend, model), QStringLiteral("high"));
+        // A level this model is not offering is not stored over the real default.
+        s.setEffortAccepted(backend, model, QStringLiteral("xhigh"), false);
+        s.setDefaultThinkingFor(backend, model, QStringLiteral("xhigh"));
+        QCOMPARE(s.defaultThinkingFor(backend, model), QStringLiteral("high"));
+
+        s.setEffortAccepted(backend, model, QStringLiteral("medium"), false);
+        s.setEffortAccepted(backend, model, QStringLiteral("xhigh"), true);
+        s.setModelThinking(true);
+        f.chat->newChat();
+        QCOMPARE(f.chat->thinkingMode(), QStringLiteral("high"));
+        QCOMPARE(f.chat->activeThinkingMode(), QStringLiteral("high"));
+        QCOMPARE(f.chat->thinkingModeLabel(), QStringLiteral("High"));
+        QVERIFY(f.say(QStringLiteral("hello")));
+        QCOMPARE(f.ai.requests.last().value(QStringLiteral("reasoning_effort")).toString(),
+                 QStringLiteral("high"));
+
+        // This chat was saved at Medium. This model does not accept it, so the
+        // request is Off, and the saved word is still Medium.
+        f.chat->setThinkingMode(QStringLiteral("medium"));
+        QCOMPARE(f.chat->thinkingMode(), QStringLiteral("medium"));
+        QCOMPARE(f.chat->activeThinkingMode(), QString());
+        QCOMPARE(f.chat->thinkingModeLabel(), QStringLiteral("Off"));
+        QVERIFY(f.say(QStringLiteral("again")));
+        QCOMPARE(f.ai.requests.last().value(QStringLiteral("reasoning_effort")).toString(),
+                 QStringLiteral("none"));
+        QCOMPARE(f.store.conversation(f.chat->conversationId()).reasoningEffort,
+                 QStringLiteral("medium"));
+
+        s.setEffortAccepted(backend, model, QStringLiteral("medium"), true);
+        QCOMPARE(f.chat->thinkingMode(), QStringLiteral("medium"));
+        QCOMPARE(f.chat->activeThinkingMode(), QStringLiteral("medium"));
+        QCOMPARE(f.chat->thinkingModeLabel(), QStringLiteral("Medium"));
+
+        // The other host keeps its own set.
+        s.setEffortAccepted(QStringLiteral("other-backend"), model, QStringLiteral("medium"),
+                            false);
+        QVERIFY(s.acceptedEffortsFor(backend, model).contains(QStringLiteral("medium")));
+        QVERIFY(!s.acceptedEffortsFor(QStringLiteral("other-backend"), model)
+                    .contains(QStringLiteral("medium")));
+        QVERIFY(s.acceptedEffortsFor(QStringLiteral("other-backend"), model)
+                    .contains(QStringLiteral("low")));
+    }
+
+    void aTemplateRejectionDropsThatEffort()
+    {
+        const QString model = QStringLiteral("test-model");
+        const QString err = QStringLiteral(
+            "reasoning_effort \"medium\" is not supported by the chat template, "
+            "supported levels: low, high, xhigh");
+        struct Clear
+        {
+            QString backend;
+            QString model;
+            ~Clear()
+            {
+                QSettings qs;
+                const QString tail = backend + QLatin1Char('/') + model;
+                qs.remove(QStringLiteral("modelEffort/") + tail);
+                qs.remove(QStringLiteral("modelThinkDefault/") + tail);
+                qs.remove(QStringLiteral("modelCapsUser/") + tail + QStringLiteral("/thinking"));
+                qs.sync();
+            }
+        } clear{QString(), model};
+
+        Fixture f([err](int i, const QJsonObject &)
+                  {
+                      if (i == 0)
+                      {
+                          return FakeOpenAi::Reply{FakeOpenAi::Fail, err, {}, {}};
+                      }
+                      return FakeOpenAi::text(QStringLiteral("ok"));
+                  });
+        QVERIFY(f.ok);
+        SettingsController &s = *f.settings;
+        clear.backend = s.currentBackendId();
+        s.setModelThinking(true);
+        s.setDefaultThinkingFor(clear.backend, model, QStringLiteral("medium"));
+        f.chat->newChat();
+        QVERIFY(f.say(QStringLiteral("hello")));
+        QCOMPARE(f.ai.requests.size(), 2);
+        QCOMPARE(f.ai.requests.first().value(QStringLiteral("reasoning_effort")).toString(),
+                 QStringLiteral("medium"));
+        QCOMPARE(f.ai.requests.last().value(QStringLiteral("reasoning_effort")).toString(),
+                 QStringLiteral("none"));
+        QCOMPARE(f.chat->errorBanner(), QString());
+        QCOMPARE(f.chat->messages()->all().last().content, QStringLiteral("ok"));
+        QCOMPARE(s.acceptedEffortsFor(clear.backend, model),
+                 (QStringList{QStringLiteral("low"), QStringLiteral("high"),
+                              QStringLiteral("xhigh")}));
+        QCOMPARE(f.chat->thinkingMode(), QStringLiteral("medium"));
+        QCOMPARE(f.chat->activeThinkingMode(), QString());
+
+        QVERIFY(f.say(QStringLiteral("again")));
+        QCOMPARE(f.ai.requests.last().value(QStringLiteral("reasoning_effort")).toString(),
+                 QStringLiteral("none"));
+        QCOMPARE(f.store.conversation(f.chat->conversationId()).reasoningEffort,
+                 QStringLiteral("medium"));
+    }
+
+    void serverEffortLevelsApplyPerHost()
+    {
+        const QString model = QStringLiteral("test-model");
+        const QStringList server{QStringLiteral("low"), QStringLiteral("high"),
+                                 QStringLiteral("xhigh")};
+        struct Clear
+        {
+            QString backend;
+            QString model;
+            ~Clear()
+            {
+                QSettings qs;
+                const QString tail = backend + QLatin1Char('/') + model;
+                qs.remove(QStringLiteral("modelEffort/") + tail);
+                qs.remove(QStringLiteral("modelEffortServer/") + tail);
+                qs.remove(QStringLiteral("modelEffort/other-backend/") + model);
+                qs.sync();
+            }
+        } clear{QString(), model};
+
+        Fixture f(numbered);
+        QVERIFY(f.ok);
+        SettingsController &s = *f.settings;
+        clear.backend = s.currentBackendId();
+
+        // Nothing saved yet: this host takes the server's list. The other host
+        // keeps the default, which still includes medium.
+        s.applyServerEfforts(clear.backend, model, server);
+        QCOMPARE(s.acceptedEffortsFor(clear.backend, model), server);
+        QVERIFY(s.acceptedEffortsFor(QStringLiteral("other-backend"), model)
+                    .contains(QStringLiteral("medium")));
+        QVERIFY(!s.acceptedEffortsFor(QStringLiteral("other-backend"), model)
+                    .contains(QStringLiteral("xhigh")));
+
+        // A level the user turned off stays off when the server is asked again.
+        s.setEffortAccepted(clear.backend, model, QStringLiteral("xhigh"), false);
+        s.applyServerEfforts(clear.backend, model, server);
+        QCOMPARE(s.acceptedEffortsFor(clear.backend, model),
+                 (QStringList{QStringLiteral("low"), QStringLiteral("high")}));
+
+        // Medium is not permitted, so it cannot be turned on. XHigh still can.
+        s.setEffortAccepted(clear.backend, model, QStringLiteral("medium"), true);
+        QVERIFY(!s.acceptedEffortsFor(clear.backend, model).contains(QStringLiteral("medium")));
+        s.setEffortAccepted(clear.backend, model, QStringLiteral("xhigh"), true);
+        QCOMPARE(s.acceptedEffortsFor(clear.backend, model), server);
+        // A host the server has not described can still choose Medium.
+        s.setEffortAccepted(QStringLiteral("other-backend"), model, QStringLiteral("medium"),
+                            false);
+        QVERIFY(!s.acceptedEffortsFor(QStringLiteral("other-backend"), model)
+                    .contains(QStringLiteral("medium")));
+        s.setEffortAccepted(QStringLiteral("other-backend"), model, QStringLiteral("medium"), true);
+        QVERIFY(s.acceptedEffortsFor(QStringLiteral("other-backend"), model)
+                    .contains(QStringLiteral("medium")));
     }
 };
 

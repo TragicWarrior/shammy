@@ -5,6 +5,73 @@
 
 #include <QAbstractListModel>
 #include <QSortFilterProxyModel>
+#include <QUrl>
+
+// How a model is named in the picker. The host (and port, when the URL has
+// one) comes first, so two servers that offer the same model stay distinct
+// even when their backend names match. `displayHost`, when set, replaces the
+// address (a name from the local hosts file). The backend name is kept when
+// it is not just that host. Elision keeps this start and the model's tail.
+inline QString modelPickerLabel(const QString &backendName, const QString &baseUrl,
+                                const QString &model, const QString &displayHost = {})
+{
+    QString raw = baseUrl.trimmed();
+    QUrl url(raw);
+    if (!raw.isEmpty() && url.host().isEmpty() && !raw.contains(QLatin1String("://")))
+    {
+        url = QUrl(QStringLiteral("http://") + raw);
+    }
+    const QString urlHost = url.host();
+    const QString host = displayHost.trimmed().isEmpty() ? urlHost : displayHost.trimmed();
+    QString server;
+    QString rawServer;
+    const auto endpoint = [](const QString &h, int port) {
+        QString s;
+        if (h.isEmpty())
+        {
+            return s;
+        }
+        s = h.contains(QLatin1Char(':')) ? (QLatin1Char('[') + h + QLatin1Char(']')) : h;
+        if (port > 0)
+        {
+            s += QLatin1Char(':') + QString::number(port);
+        }
+        return s;
+    };
+    server = endpoint(host, url.port());
+    rawServer = endpoint(urlHost, url.port());
+    const QString name = backendName.trimmed();
+    const bool nameAdds = !name.isEmpty() && name.compare(host, Qt::CaseInsensitive) != 0
+                          && name.compare(urlHost, Qt::CaseInsensitive) != 0
+                          && name.compare(server, Qt::CaseInsensitive) != 0
+                          && name.compare(rawServer, Qt::CaseInsensitive) != 0;
+    QString who = server;
+    if (nameAdds)
+    {
+        who = who.isEmpty() ? name : (who + QStringLiteral(" · ") + name);
+    }
+    else if (who.isEmpty())
+    {
+        who = name;
+    }
+    const QString modelText = model.trimmed();
+    if (who.isEmpty())
+    {
+        return modelText;
+    }
+    if (modelText.isEmpty())
+    {
+        return who;
+    }
+    return who + QStringLiteral(" / ") + modelText;
+}
+
+// A hostname for an IP from hosts-file text. Empty when `host` is already a
+// name, or the text has no entry. No DNS.
+QString hostnameFromHostsText(const QString &host, const QString &hostsText);
+// The same, from the machine hosts file. Cached on size and mtime. No DNS,
+// so a missing or slow resolver cannot stall the UI or any other lookup.
+QString hostnameFromHostsFile(const QString &host);
 
 class BackendListModel : public QAbstractListModel
 {
@@ -67,6 +134,8 @@ public:
     {
         QString backendId;
         QString backendName;
+        QString baseUrl;
+        QString displayHost; // from the hosts file, empty to show the URL host
         QString model;
         bool vision = false;
         bool tools = false;
@@ -76,6 +145,9 @@ public:
         bool overridden = false;
         int context = 16384;
         QString contextLabel;
+        QString effortLevels;  // accepted levels, comma-separated
+        QString effortDefault; // effective default for new chats, empty is Off
+        QString effortPermitted; // server ceiling, empty when the server has not said
         bool hidden = false; // left out of the model picker
     };
     enum Roles
@@ -92,6 +164,9 @@ public:
         CapOverriddenRole,
         ContextRole,
         ContextLabelRole,
+        EffortLevelsRole,
+        EffortDefaultRole,
+        EffortPermittedRole,
         HiddenRole
     };
     explicit ModelListModel(QObject *parent = nullptr)
@@ -119,8 +194,7 @@ public:
         case BackendNameRole:
             return e.backendName;
         case LabelRole:
-            return e.backendName.isEmpty() ? e.model
-                                           : (e.backendName + QStringLiteral(" / ") + e.model);
+            return modelPickerLabel(e.backendName, e.baseUrl, e.model, e.displayHost);
         case CapVisionRole:
             return e.vision;
         case CapToolsRole:
@@ -137,6 +211,12 @@ public:
             return e.context;
         case ContextLabelRole:
             return e.contextLabel;
+        case EffortLevelsRole:
+            return e.effortLevels;
+        case EffortDefaultRole:
+            return e.effortDefault;
+        case EffortPermittedRole:
+            return e.effortPermitted;
         case HiddenRole:
             return e.hidden;
         default:
@@ -157,6 +237,9 @@ public:
                 {CapOverriddenRole, "capOverridden"},
                 {ContextRole, "context"},
                 {ContextLabelRole, "contextLabel"},
+                {EffortLevelsRole, "effortLevels"},
+                {EffortDefaultRole, "effortDefault"},
+                {EffortPermittedRole, "effortPermitted"},
                 {HiddenRole, "hidden"}};
     }
     void updateContext(int row, int context, const QString &label)
@@ -169,6 +252,25 @@ public:
         m_items[row].contextLabel = label;
         const QModelIndex ix = index(row);
         emit dataChanged(ix, ix, {ContextRole, ContextLabelRole});
+    }
+    void updateEffort(int row, const QString &levels, const QString &effortDefault,
+                      const QString &effortPermitted)
+    {
+        if (row < 0 || row >= m_items.size())
+        {
+            return;
+        }
+        Entry &e = m_items[row];
+        if (e.effortLevels == levels && e.effortDefault == effortDefault
+            && e.effortPermitted == effortPermitted)
+        {
+            return;
+        }
+        e.effortLevels = levels;
+        e.effortDefault = effortDefault;
+        e.effortPermitted = effortPermitted;
+        const QModelIndex ix = index(row);
+        emit dataChanged(ix, ix, {EffortLevelsRole, EffortDefaultRole, EffortPermittedRole});
     }
     void updateHidden(int row, bool hidden)
     {

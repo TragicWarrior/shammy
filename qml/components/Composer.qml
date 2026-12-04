@@ -407,14 +407,14 @@ Rectangle {
                 implicitWidth: thinkLab.implicitWidth + 20
                 implicitHeight: 32
                 radius: 16
-                color: chat.thinkingMode.length > 0 ? Theme.hover : "transparent"
+                color: chat.activeThinkingMode.length > 0 ? Theme.hover : "transparent"
                 border.color: Theme.border
                 border.width: 1
                 Text {
                     id: thinkLab
                     anchors.centerIn: parent
-                    text: chat.thinkingMode.length > 0 ? ("Think · " + chat.thinkingModeLabel) : "Think"
-                    color: chat.thinkingMode.length > 0 ? Theme.text : Theme.muted
+                    text: chat.activeThinkingMode.length > 0 ? ("Think · " + chat.thinkingModeLabel) : "Think"
+                    color: chat.activeThinkingMode.length > 0 ? Theme.text : Theme.muted
                     font.pixelSize: 12
                 }
                 MouseArea {
@@ -437,20 +437,15 @@ Rectangle {
                     Column {
                         spacing: 2
                         Repeater {
-                            model: [
-                                { value: "", label: "Off" },
-                                { value: "low", label: "Low" },
-                                { value: "medium", label: "Medium" },
-                                { value: "high", label: "High" }
-                            ]
+                            model: settings.thinkingChoices
                             Rectangle {
                                 required property var modelData
                                 width: 140
                                 height: 32
                                 radius: 8
                                 color: {
-                                    const cur = chat.thinkingMode
-                                    const on = (modelData.value === cur) || (modelData.value === "" && cur.length === 0)
+                                    const cur = chat.activeThinkingMode
+                                    const on = modelData.value === cur
                                     if (on)
                                         return Theme.selected
                                     return modeHover.containsMouse ? Theme.hover : "transparent"

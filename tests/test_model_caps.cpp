@@ -57,10 +57,51 @@ private slots:
         QVERIFY(k.startsWith(QLatin1String("The server turned the request down because it does not support thinking for gemma3:4b.")));
         QVERIFY(k.endsWith(QStringLiteral("(The server said: ") + think + QLatin1Char(')')));
 
+        const QString levels = QStringLiteral(
+            "reasoning_effort \"medium\" is not supported by the chat template, "
+            "supported levels low, high, xhigh (HTTP 400)");
+        const EffortRejection got = effortRejectionFromError(levels);
+        QCOMPARE(got.rejected, QStringLiteral("medium"));
+        QCOMPARE(got.supported,
+                 (QStringList{QStringLiteral("low"), QStringLiteral("high"),
+                              QStringLiteral("xhigh")}));
+        const QString explained =
+            explainServerError(levels, QStringLiteral("llama.cpp"), QStringLiteral("qwen"));
+        QVERIFY(explained.contains(QLatin1String("does not accept \"medium\" for qwen")));
+        QVERIFY(explained.contains(QLatin1String("It accepts low, high, xhigh")));
+        const QString tail = QStringLiteral("(llama.cpp said: ") + levels + QLatin1Char(')');
+        QVERIFY(explained.endsWith(tail));
+
+        // llama.cpp puts a colon after "supported levels".
+        const QString colon = QStringLiteral(
+            "reasoning_effort \"medium\" is not supported by the chat template, "
+            "supported levels: low, high, xhigh");
+        const EffortRejection live = effortRejectionFromError(colon);
+        QCOMPARE(live.rejected, QStringLiteral("medium"));
+        QCOMPARE(live.supported,
+                 (QStringList{QStringLiteral("low"), QStringLiteral("high"),
+                              QStringLiteral("xhigh")}));
+
         // Anything else is left as it was.
         for (const QString &other : {QStringLiteral("model exploded (HTTP 500)"), QStringLiteral("connection refused"),
                                      QStringLiteral("this does not support toolsets"), QString()})
             QCOMPARE(explainServerError(other, QStringLiteral("x"), QStringLiteral("y")), other);
+    }
+
+    void llamaPropsNamesTheLoadedLevels()
+    {
+        QCOMPARE(llamaPropsUrl(QStringLiteral("http://10.100.0.2:11434/v1")).toString(),
+                 QStringLiteral("http://10.100.0.2:11434/props"));
+        const QByteArray body = QByteArrayLiteral(
+            "{\"model_alias\":\"qwen4-35b-a3b\",\"chat_template_caps\":{"
+            "\"reasoning_effort_levels\":[\"low\",\"high\",\"xhigh\",\"minimal\"]}}");
+        const TemplateEfforts got = templateEffortsFromLlamaProps(body);
+        QCOMPARE(got.model, QStringLiteral("qwen4-35b-a3b"));
+        QCOMPARE(got.levels,
+                 (QStringList{QStringLiteral("low"), QStringLiteral("high"),
+                              QStringLiteral("xhigh")}));
+        QCOMPARE(templateEffortsFromLlamaProps("{}").model, QString());
+        QCOMPARE(templateEffortsFromLlamaProps("{}").levels, QStringList());
     }
 
     void nameVision()

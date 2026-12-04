@@ -29,6 +29,9 @@ public:
     // Asks an Ollama server what context size it loaded `model` with.
     void probeLoadedContext(const QString &baseUrl, const QString &apiKey, const QString &backendId,
                             const QString &model);
+    // llama.cpp /props names the effort levels of the loaded model's template.
+    void probeTemplateEfforts(const QString &baseUrl, const QString &apiKey,
+                              const QString &backendId);
     // Asks whether the server is Ollama (it alone answers /api/version).
     void detectOllama(const QString &baseUrl, const QString &apiKey, const QString &backendId);
     void streamChat(const ChatRequest &req);
@@ -42,6 +45,8 @@ signals:
     void ollamaDetected(const QString &backendId, bool isOllama);
     // `context` is 0 when the server is not Ollama, or has not loaded the model.
     void loadedContextProbed(const QString &backendId, const QString &model, int context);
+    void templateEffortsProbed(const QString &backendId, const QString &model,
+                               const QStringList &levels);
     void modelProbed(const QString &model, bool vision, bool tools, bool thinking, bool audio,
                      bool advertised);
     void chunk(const QString &text);

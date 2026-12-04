@@ -191,6 +191,19 @@ ChatController::ChatController(Store *store, OpenAiClient *client, McpController
         }
         emit webSearchAvailableChanged();
     });
+    // The button follows the model in front of it. The stored mode stays put.
+    connect(m_settings, &SettingsController::effortChoicesChanged, this, [this]()
+    {
+        emit thinkingModeChanged();
+    });
+    connect(m_settings, &SettingsController::currentModelChanged, this, [this]()
+    {
+        emit thinkingModeChanged();
+    });
+    connect(m_settings, &SettingsController::currentBackendIdChanged, this, [this]()
+    {
+        emit thinkingModeChanged();
+    });
     connect(m_settings, &SettingsController::webSearchChanged, this, &ChatController::webSearchAvailableChanged);
     connect(this, &ChatController::currentArtifactVersionChanged, this,
             &ChatController::wordExportAvailableChanged);
@@ -583,15 +596,25 @@ void ChatController::setThinkingMode(const QString &mode)
     emit thinkingModeChanged();
 }
 
+QString ChatController::activeThinkingMode() const
+{
+    if (!m_settings->modelThinking())
+    {
+        return {};
+    }
+    const QString mode = m_thinkingMode.trimmed().toLower();
+    const QStringList accepted = m_settings->acceptedEffortsFor(m_settings->currentBackendId(),
+                                                                m_settings->currentModel());
+    if (accepted.contains(mode))
+    {
+        return mode;
+    }
+    return {};
+}
+
 QString ChatController::thinkingModeLabel() const
 {
-    if (m_thinkingMode.isEmpty())
-        return QStringLiteral("Off");
-    if (m_thinkingMode == QLatin1String("low"))
-        return QStringLiteral("Low");
-    if (m_thinkingMode == QLatin1String("high"))
-        return QStringLiteral("High");
-    return QStringLiteral("Medium");
+    return SettingsController::effortLabel(activeThinkingMode());
 }
 
 int ChatController::estimateTokens(const QString &text)
@@ -1830,7 +1853,8 @@ void ChatController::startGeneration()
         m_genPrivate = m_private;
         m_genModel = m_settings->currentModel();
         m_genBackendId = m_settings->currentBackendId();
-        m_genThinking = m_settings->modelThinking() ? m_thinkingMode : QString();
+        m_genThinking = activeThinkingMode();
+        m_effortRetried = false;
         emit generatingConversationChanged();
     }
     m_streaming = m_genAttached;
@@ -1959,7 +1983,8 @@ void ChatController::persistLastAssistant()
     {
         c.backendId = m_genBackendId;
     }
-    c.reasoningEffort = m_genThinking;
+    // The request may send Off when this model does not accept the saved
+    // level. Leave that saved level on the conversation.
     m_store->upsertConversation(c);
 }
 
@@ -2458,6 +2483,31 @@ bool ChatController::shouldForceFinalWrite(const QJsonArray &leftoverCalls) cons
 void ChatController::onFailed(const QString &err)
 {
     finishInterruptedReply();
+    // The template named the levels it accepts. Remember them for this model
+    // so the saved word (often Medium) is not sent again.
+    const EffortRejection rejected = effortRejectionFromError(err);
+    if (!rejected.supported.isEmpty())
+    {
+        m_settings->setAcceptedEfforts(m_genBackendId, m_genModel, rejected.supported);
+    }
+    // This turn already went out with the rejected level. Send it once more
+    // with the level this model accepts (often none). The timer waits until
+    // the client has dropped the reply that just failed.
+    const QString next = activeThinkingMode();
+    if (!rejected.supported.isEmpty() && m_genThinking != next && !m_effortRetried)
+    {
+        m_effortRetried = true;
+        m_genThinking = next;
+        QTimer::singleShot(0, this, [this]()
+        {
+            if (m_genConvId.isEmpty())
+            {
+                return;
+            }
+            startGeneration();
+        });
+        return;
+    }
     if (m_genAttached)
     {
         setError(explainServerError(err, m_store->backend(m_genBackendId).name, m_genModel));

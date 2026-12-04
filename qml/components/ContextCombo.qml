@@ -13,7 +13,7 @@ ComboBox {
     editable: true
     implicitHeight: 28
     implicitWidth: 108
-    model: ["8K", "16K", "32K", "48K", "64K", "96K", "112K", "128K", "192K", "224K", "256K", "512K", "1M"]
+    model: ["8K", "16K", "32K", "48K", "64K", "96K", "112K", "128K", "160K", "192K", "224K", "256K", "512K", "1M"]
 
     Component.onCompleted: editText = value
     // Resync from the model when the value changes externally, but never while

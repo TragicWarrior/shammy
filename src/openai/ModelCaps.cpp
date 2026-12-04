@@ -118,6 +118,49 @@ QUrl ollamaPsUrl(const QString &baseUrl)
     return QUrl(u + QStringLiteral("/api/ps"));
 }
 
+QUrl llamaPropsUrl(const QString &baseUrl)
+{
+    QString u = OpenAiClient::normalizeBaseUrl(baseUrl);
+    if (u.endsWith(QLatin1String("/v1")))
+    {
+        u.chop(3);
+    }
+    return QUrl(u + QStringLiteral("/props"));
+}
+
+TemplateEfforts templateEffortsFromLlamaProps(const QByteArray &json)
+{
+    const QJsonObject root = QJsonDocument::fromJson(json).object();
+    const QJsonObject caps = root.value(QStringLiteral("chat_template_caps")).toObject();
+    const QJsonArray levels = caps.value(QStringLiteral("reasoning_effort_levels")).toArray();
+    if (levels.isEmpty())
+    {
+        return {};
+    }
+    static const QStringList known{QStringLiteral("low"), QStringLiteral("medium"),
+                                   QStringLiteral("high"), QStringLiteral("xhigh")};
+    TemplateEfforts out;
+    out.model = root.value(QStringLiteral("model_alias")).toString().trimmed();
+    QStringList words;
+    words.reserve(levels.size());
+    for (const QJsonValue &v : levels)
+    {
+        words.append(v.toString().trimmed().toLower());
+    }
+    for (const QString &level : known)
+    {
+        if (words.contains(level))
+        {
+            out.levels.append(level);
+        }
+    }
+    if (out.model.isEmpty() || out.levels.isEmpty())
+    {
+        return {};
+    }
+    return out;
+}
+
 int loadedContextFromOllamaPs(const QByteArray &json, const QString &model)
 {
     // "qwen3" and "qwen3:latest" are the same model to Ollama.
@@ -150,8 +193,54 @@ int loadedContextFromOllamaPs(const QByteArray &json, const QString &model)
     return 0;
 }
 
+EffortRejection effortRejectionFromError(const QString &error)
+{
+    static const QRegularExpression re(
+        QStringLiteral("reasoning_effort\\s+\"([^\"]+)\"\\s+is not supported\\b")
+        + QStringLiteral(".*\\bsupported levels\\s*:?\\s*")
+        + QStringLiteral("([^(\\n]+)"),
+        QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch m = re.match(error);
+    if (!m.hasMatch())
+    {
+        return {};
+    }
+    static const QStringList known{QStringLiteral("low"), QStringLiteral("medium"),
+                                   QStringLiteral("high"), QStringLiteral("xhigh")};
+    const QRegularExpression word(QStringLiteral("[^a-z]+"));
+    const QStringList words = m.captured(2).toLower().split(word, Qt::SkipEmptyParts);
+    EffortRejection out;
+    out.rejected = m.captured(1).trimmed().toLower();
+    for (const QString &level : known)
+    {
+        if (words.contains(level))
+        {
+            out.supported.append(level);
+        }
+    }
+    if (out.supported.isEmpty())
+    {
+        return {};
+    }
+    return out;
+}
+
 QString explainServerError(const QString &error, const QString &backendName, const QString &model)
 {
+    const EffortRejection effort = effortRejectionFromError(error);
+    if (!effort.supported.isEmpty())
+    {
+        const QString server = backendName.trimmed().isEmpty() ? QStringLiteral("The server")
+                                                               : backendName.trimmed();
+        const QString name = model.trimmed().isEmpty() ? QStringLiteral("this model")
+                                                       : model.trimmed();
+        const QString rejected = effort.rejected.isEmpty() ? QStringLiteral("that level")
+                                                           : effort.rejected;
+        const QString levels = effort.supported.join(QStringLiteral(", "));
+        return QStringLiteral("%1 does not accept \"%2\" for %3. It accepts %4. "
+                              "The next message will not send \"%2\".\n(%1 said: %5)")
+            .arg(server, rejected, name, levels, error.trimmed());
+    }
     static const QRegularExpression re(QStringLiteral("does not support (tools|thinking)\\b"),
                                        QRegularExpression::CaseInsensitiveOption);
     const QRegularExpressionMatch m = re.match(error);
