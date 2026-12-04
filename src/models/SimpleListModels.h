@@ -145,6 +145,8 @@ public:
         bool overridden = false;
         int context = 16384;
         QString contextLabel;
+        QString effortLevels;  // accepted levels, comma-separated
+        QString effortDefault; // effective default for new chats, empty is Off
         bool hidden = false; // left out of the model picker
     };
     enum Roles
@@ -161,6 +163,8 @@ public:
         CapOverriddenRole,
         ContextRole,
         ContextLabelRole,
+        EffortLevelsRole,
+        EffortDefaultRole,
         HiddenRole
     };
     explicit ModelListModel(QObject *parent = nullptr)
@@ -205,6 +209,10 @@ public:
             return e.context;
         case ContextLabelRole:
             return e.contextLabel;
+        case EffortLevelsRole:
+            return e.effortLevels;
+        case EffortDefaultRole:
+            return e.effortDefault;
         case HiddenRole:
             return e.hidden;
         default:
@@ -225,6 +233,8 @@ public:
                 {CapOverriddenRole, "capOverridden"},
                 {ContextRole, "context"},
                 {ContextLabelRole, "contextLabel"},
+                {EffortLevelsRole, "effortLevels"},
+                {EffortDefaultRole, "effortDefault"},
                 {HiddenRole, "hidden"}};
     }
     void updateContext(int row, int context, const QString &label)
@@ -237,6 +247,22 @@ public:
         m_items[row].contextLabel = label;
         const QModelIndex ix = index(row);
         emit dataChanged(ix, ix, {ContextRole, ContextLabelRole});
+    }
+    void updateEffort(int row, const QString &levels, const QString &effortDefault)
+    {
+        if (row < 0 || row >= m_items.size())
+        {
+            return;
+        }
+        Entry &e = m_items[row];
+        if (e.effortLevels == levels && e.effortDefault == effortDefault)
+        {
+            return;
+        }
+        e.effortLevels = levels;
+        e.effortDefault = effortDefault;
+        const QModelIndex ix = index(row);
+        emit dataChanged(ix, ix, {EffortLevelsRole, EffortDefaultRole});
     }
     void updateHidden(int row, bool hidden)
     {

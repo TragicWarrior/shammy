@@ -173,6 +173,7 @@ void SettingsController::setCurrentBackendId(const QString &id)
     emit currentBackendIdChanged();
     emit currentModelIndexChanged();
     emit defaultThinkingModeChanged();
+    emit effortChoicesChanged();
     emit contextSizeChanged();
     emit modelCapsChanged();
     probeLoadedContext();
@@ -189,6 +190,7 @@ void SettingsController::setCurrentModel(const QString &m)
     emit currentModelChanged();
     emit currentModelIndexChanged();
     emit defaultThinkingModeChanged();
+    emit effortChoicesChanged();
     emit contextSizeChanged();
     emit modelCapsChanged();
     probeCurrentModel();
@@ -216,6 +218,7 @@ void SettingsController::setCurrentBackendModel(const QString &backendId, const 
     }
     emit currentModelIndexChanged();
     emit defaultThinkingModeChanged();
+    emit effortChoicesChanged();
     emit contextSizeChanged();
     emit modelCapsChanged();
     probeCurrentModel();
@@ -435,57 +438,243 @@ WebFetchOptions SettingsController::webFetchOptions() const
     return o;
 }
 
-QString SettingsController::reasoningKey() const
+QString SettingsController::reasoningKeyFor(const QString &backendId, const QString &model) const
 {
-    return QStringLiteral("modelReasoning/%1/%2").arg(m_backendId, m_model);
+    return QStringLiteral("modelReasoning/%1/%2").arg(backendId, model);
 }
 
-static QString normalizeThinkDefault(QString mode)
+namespace
+{
+
+// Known levels, in menu order. Medium stays for models that still use it.
+const QStringList kEffortLevels{QStringLiteral("low"), QStringLiteral("medium"),
+                                QStringLiteral("high"), QStringLiteral("xhigh")};
+
+// Until a model's row says otherwise.
+const QStringList kDefaultEfforts{QStringLiteral("low"), QStringLiteral("medium"),
+                                  QStringLiteral("high")};
+
+QString normalizeThinkDefault(QString mode)
 {
     mode = mode.trimmed().toLower();
-    if (mode == QLatin1String("low") || mode == QLatin1String("medium")
-        || mode == QLatin1String("high"))
+    if (kEffortLevels.contains(mode))
     {
         return mode;
     }
     return {};
 }
 
-QString SettingsController::thinkDefaultKey() const
+} // namespace
+
+QString SettingsController::effortLabel(const QString &mode)
 {
-    return QStringLiteral("modelThinkDefault/%1/%2").arg(m_backendId, m_model);
+    const QString m = mode.trimmed().toLower();
+    if (m == QLatin1String("low"))
+    {
+        return QStringLiteral("Low");
+    }
+    if (m == QLatin1String("medium"))
+    {
+        return QStringLiteral("Medium");
+    }
+    if (m == QLatin1String("high"))
+    {
+        return QStringLiteral("High");
+    }
+    if (m == QLatin1String("xhigh"))
+    {
+        return QStringLiteral("XHigh");
+    }
+    return QStringLiteral("Off");
 }
 
-QString SettingsController::defaultThinkingMode() const
+QString SettingsController::thinkDefaultKeyFor(const QString &backendId,
+                                               const QString &model) const
 {
-    if (m_backendId.isEmpty() || m_model.isEmpty())
+    return QStringLiteral("modelThinkDefault/%1/%2").arg(backendId, model);
+}
+
+QString SettingsController::effortKeyFor(const QString &backendId, const QString &model) const
+{
+    return QStringLiteral("modelEffort/%1/%2").arg(backendId, model);
+}
+
+QStringList SettingsController::acceptedEffortsFor(const QString &backendId,
+                                                   const QString &model) const
+{
+    if (backendId.isEmpty() || model.isEmpty())
     {
         return {};
     }
-    if (m_qs.contains(thinkDefaultKey()))
+    const QString key = effortKeyFor(backendId, model);
+    if (!m_qs.contains(key))
     {
-        return normalizeThinkDefault(m_qs.value(thinkDefaultKey()).toString());
+        return kDefaultEfforts;
     }
-    if (m_qs.value(reasoningKey(), false).toBool())
+    const QStringList parts = m_qs.value(key).toString().split(QLatin1Char(','),
+                                                               Qt::SkipEmptyParts);
+    QStringList ordered;
+    for (const QString &known : kEffortLevels)
+    {
+        if (parts.contains(known))
+        {
+            ordered.append(known);
+        }
+    }
+    return ordered;
+}
+
+void SettingsController::setEffortAccepted(const QString &backendId, const QString &model,
+                                           const QString &level, bool on)
+{
+    if (backendId.isEmpty() || model.isEmpty())
+    {
+        return;
+    }
+    const QString token = normalizeThinkDefault(level);
+    if (token.isEmpty())
+    {
+        return;
+    }
+    QStringList cur = acceptedEffortsFor(backendId, model);
+    if (cur.contains(token) == on)
+    {
+        return;
+    }
+    if (on)
+    {
+        cur.append(token);
+    }
+    else
+    {
+        cur.removeAll(token);
+    }
+    QStringList ordered;
+    for (const QString &known : kEffortLevels)
+    {
+        if (cur.contains(known))
+        {
+            ordered.append(known);
+        }
+    }
+    m_qs.setValue(effortKeyFor(backendId, model), ordered.join(QLatin1Char(',')));
+    refreshEffortRow(backendId, model);
+    if (backendId == m_backendId && model == m_model)
+    {
+        emit effortChoicesChanged();
+        emit defaultThinkingModeChanged();
+    }
+}
+
+QString SettingsController::storedThinkingDefault(const QString &backendId,
+                                                  const QString &model) const
+{
+    if (backendId.isEmpty() || model.isEmpty())
+    {
+        return {};
+    }
+    const QString key = thinkDefaultKeyFor(backendId, model);
+    if (m_qs.contains(key))
+    {
+        return normalizeThinkDefault(m_qs.value(key).toString());
+    }
+    // Older builds stored a boolean. It meant Medium, and only while this
+    // model still accepts Medium.
+    if (m_qs.value(reasoningKeyFor(backendId, model), false).toBool()
+        && acceptedEffortsFor(backendId, model).contains(QStringLiteral("medium")))
     {
         return QStringLiteral("medium");
     }
     return {};
 }
 
-void SettingsController::setDefaultThinkingMode(const QString &mode)
+QString SettingsController::defaultThinkingFor(const QString &backendId,
+                                               const QString &model) const
 {
-    if (m_backendId.isEmpty() || m_model.isEmpty())
+    const QString stored = storedThinkingDefault(backendId, model);
+    if (stored.isEmpty() || !acceptedEffortsFor(backendId, model).contains(stored))
+    {
+        return {};
+    }
+    return stored;
+}
+
+QString SettingsController::defaultThinkingMode() const
+{
+    return defaultThinkingFor(m_backendId, m_model);
+}
+
+void SettingsController::setDefaultThinkingFor(const QString &backendId, const QString &model,
+                                               const QString &mode)
+{
+    if (backendId.isEmpty() || model.isEmpty())
     {
         return;
     }
     const QString next = normalizeThinkDefault(mode);
-    if (defaultThinkingMode() == next)
+    if (!next.isEmpty() && !acceptedEffortsFor(backendId, model).contains(next))
     {
         return;
     }
-    m_qs.setValue(thinkDefaultKey(), next);
-    emit defaultThinkingModeChanged();
+    // Same effective value: leave the stored word alone. Medium stays stored
+    // when this model does not offer it.
+    if (defaultThinkingFor(backendId, model) == next)
+    {
+        return;
+    }
+    m_qs.setValue(thinkDefaultKeyFor(backendId, model), next);
+    refreshEffortRow(backendId, model);
+    if (backendId == m_backendId && model == m_model)
+    {
+        emit defaultThinkingModeChanged();
+    }
+}
+
+void SettingsController::setDefaultThinkingMode(const QString &mode)
+{
+    setDefaultThinkingFor(m_backendId, m_model, mode);
+}
+
+QVariantList SettingsController::effortCatalog() const
+{
+    QVariantList out;
+    for (const QString &level : kEffortLevels)
+    {
+        QVariantMap row;
+        row.insert(QStringLiteral("value"), level);
+        row.insert(QStringLiteral("label"), effortLabel(level));
+        out.append(row);
+    }
+    return out;
+}
+
+QVariantList SettingsController::thinkingChoices() const
+{
+    QVariantList out;
+    QVariantMap off;
+    off.insert(QStringLiteral("value"), QString());
+    off.insert(QStringLiteral("label"), effortLabel({}));
+    out.append(off);
+    const QStringList levels = acceptedEffortsFor(m_backendId, m_model);
+    for (const QString &level : levels)
+    {
+        QVariantMap row;
+        row.insert(QStringLiteral("value"), level);
+        row.insert(QStringLiteral("label"), effortLabel(level));
+        out.append(row);
+    }
+    return out;
+}
+
+void SettingsController::refreshEffortRow(const QString &backendId, const QString &model)
+{
+    const int row = m_models.indexOf(backendId, model);
+    if (row < 0)
+    {
+        return;
+    }
+    const QString levels = acceptedEffortsFor(backendId, model).join(QLatin1Char(','));
+    m_models.updateEffort(row, levels, defaultThinkingFor(backendId, model));
 }
 
 QString SettingsController::reasoningEffort() const
@@ -1224,6 +1413,8 @@ void SettingsController::rebuildModelList(bool complete)
             e.overridden = overriddenFor(b.id, m);
             e.context = contextSizeFor(b.id, m);
             e.contextLabel = formatContextSize(e.context);
+            e.effortLevels = acceptedEffortsFor(b.id, m).join(QLatin1Char(','));
+            e.effortDefault = defaultThinkingFor(b.id, m);
             e.hidden = modelHidden(b.id, m);
             entries.append(e);
         }

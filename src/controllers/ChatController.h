@@ -72,6 +72,9 @@ class ChatController : public QObject
     Q_PROPERTY(QString searchQuery READ searchQuery WRITE setSearchQuery NOTIFY searchQueryChanged)
     Q_PROPERTY(QString emptyHint READ emptyHint NOTIFY emptyHintChanged)
     Q_PROPERTY(QString thinkingMode READ thinkingMode WRITE setThinkingMode NOTIFY thinkingModeChanged)
+    // The stored mode when this model accepts it, otherwise Off. The stored
+    // word is left as it is, so another model can still use it.
+    Q_PROPERTY(QString activeThinkingMode READ activeThinkingMode NOTIFY thinkingModeChanged)
     Q_PROPERTY(QString thinkingModeLabel READ thinkingModeLabel NOTIFY thinkingModeChanged)
     Q_PROPERTY(int contextUsed READ contextUsed NOTIFY contextUsageChanged)
     Q_PROPERTY(int contextLimit READ contextLimit NOTIFY contextUsageChanged)
@@ -143,6 +146,7 @@ public:
     QString emptyHint() const;
     QString thinkingMode() const { return m_thinkingMode; }
     void setThinkingMode(const QString &mode);
+    QString activeThinkingMode() const;
     QString thinkingModeLabel() const;
     int contextUsed() const { return m_contextUsed; }
     int contextLimit() const;

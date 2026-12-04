@@ -28,7 +28,6 @@ Popup {
         property double temperature: 0.7
         property double topP: 1.0
         property int maxTokens: 0
-        property string thinkDefault: ""
         property bool showReasoning: true
         property bool showToolInsights: false
         property bool showArtifactInsights: false
@@ -53,7 +52,6 @@ Popup {
         draft.temperature = settings.temperature
         draft.topP = settings.topP
         draft.maxTokens = settings.maxTokens
-        draft.thinkDefault = settings.defaultThinkingMode
         draft.showReasoning = settings.showReasoning
         draft.showToolInsights = settings.showToolInsights
         draft.showArtifactInsights = settings.showArtifactInsights
@@ -91,7 +89,6 @@ Popup {
         settings.temperature = draft.temperature
         settings.topP = draft.topP
         settings.maxTokens = draft.maxTokens
-        settings.defaultThinkingMode = draft.thinkDefault
         settings.showReasoning = draft.showReasoning
         settings.showToolInsights = draft.showToolInsights
         settings.showArtifactInsights = draft.showArtifactInsights
@@ -756,6 +753,15 @@ Popup {
                             Layout.rightMargin: 24
                         }
                         Text {
+                            text: "Effort is per model. The levels it accepts are the ones offered for its default and in the chat."
+                            color: Theme.muted
+                            font.pixelSize: 12
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 24
+                            Layout.rightMargin: 24
+                        }
+                        Text {
                             visible: text !== ""
                             text: settings.contextWarning
                             color: Theme.warning
@@ -797,6 +803,8 @@ Popup {
                                 required property bool capAdvertised
                                 required property bool capOverridden
                                 required property string contextLabel
+                                required property string effortLevels
+                                required property string effortDefault
                                 required property bool hidden
                                 Layout.fillWidth: true
                                 Layout.leftMargin: 24
@@ -905,65 +913,93 @@ Popup {
                                             }
                                         }
                                     }
-                                }
-                            }
-                        }
-
-                        Text {
-                            text: "Default thinking mode"
-                            color: Theme.text
-                            font.pixelSize: 15
-                            font.weight: Font.DemiBold
-                            Layout.leftMargin: 24
-                            Layout.topMargin: 8
-                        }
-                        Text {
-                            text: "Applies to new chats when the selected model has Thinking; change it per message anytime."
-                            color: Theme.muted
-                            font.pixelSize: 12
-                            wrapMode: Text.Wrap
-                            Layout.fillWidth: true
-                            Layout.leftMargin: 24
-                            Layout.rightMargin: 24
-                        }
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.leftMargin: 24
-                            Layout.rightMargin: 24
-                            radius: 12
-                            color: Theme.panel
-                            implicitHeight: thinkModeRow.height + 24
-                            enabled: settings.anyModelThinking
-                            opacity: enabled ? 1 : 0.5
-                            Row {
-                                id: thinkModeRow
-                                x: 16
-                                y: 12
-                                spacing: 8
-                                Repeater {
-                                    model: [
-                                        { value: "", label: "Off" },
-                                        { value: "low", label: "Low" },
-                                        { value: "medium", label: "Medium" },
-                                        { value: "high", label: "High" }
-                                    ]
-                                    Rectangle {
-                                        required property var modelData
-                                        width: modeLab.implicitWidth + 24
-                                        height: 32
-                                        radius: 16
-                                        color: draft.thinkDefault === modelData.value ? Theme.text : Theme.hover
-                                        Text {
-                                            id: modeLab
-                                            anchors.centerIn: parent
-                                            text: modelData.label
-                                            color: draft.thinkDefault === modelData.value ? Theme.bg : Theme.text
-                                            font.pixelSize: 13
+                                    Column {
+                                        id: effortCol
+                                        visible: capThinking
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        readonly property var accepted: effortLevels.length === 0 ? []
+                                                                                                  : effortLevels.split(",")
+                                        readonly property var defaultChoices: {
+                                            const out = [{ value: "", label: "Off" }]
+                                            const catalog = settings.effortCatalog
+                                            for (let i = 0; i < catalog.length; ++i) {
+                                                if (accepted.indexOf(catalog[i].value) >= 0)
+                                                    out.push(catalog[i])
+                                            }
+                                            return out
                                         }
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: draft.thinkDefault = modelData.value
+                                        Flow {
+                                            width: parent.width
+                                            spacing: 6
+                                            Text {
+                                                text: "Effort"
+                                                color: Theme.muted
+                                                font.pixelSize: 11
+                                                width: 52
+                                                height: 28
+                                                verticalAlignment: Text.AlignVCenter
+                                            }
+                                            Repeater {
+                                                model: settings.effortCatalog
+                                                Rectangle {
+                                                    required property var modelData
+                                                    readonly property bool on: effortCol.accepted.indexOf(modelData.value) >= 0
+                                                    width: effortLab.implicitWidth + 22
+                                                    height: 28
+                                                    radius: 14
+                                                    color: on ? Theme.text : Theme.hover
+                                                    Text {
+                                                        id: effortLab
+                                                        anchors.centerIn: parent
+                                                        text: modelData.label
+                                                        color: on ? Theme.bg : Theme.text
+                                                        font.pixelSize: 12
+                                                    }
+                                                    MouseArea {
+                                                        anchors.fill: parent
+                                                        cursorShape: Qt.PointingHandCursor
+                                                        onClicked: settings.setEffortAccepted(backendId, name,
+                                                                                              modelData.value, !on)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Flow {
+                                            width: parent.width
+                                            spacing: 6
+                                            Text {
+                                                text: "Default"
+                                                color: Theme.muted
+                                                font.pixelSize: 11
+                                                width: 52
+                                                height: 28
+                                                verticalAlignment: Text.AlignVCenter
+                                            }
+                                            Repeater {
+                                                model: effortCol.defaultChoices
+                                                Rectangle {
+                                                    required property var modelData
+                                                    readonly property bool on: effortDefault === modelData.value
+                                                    width: defaultLab.implicitWidth + 22
+                                                    height: 28
+                                                    radius: 14
+                                                    color: on ? Theme.text : Theme.hover
+                                                    Text {
+                                                        id: defaultLab
+                                                        anchors.centerIn: parent
+                                                        text: modelData.label
+                                                        color: on ? Theme.bg : Theme.text
+                                                        font.pixelSize: 12
+                                                    }
+                                                    MouseArea {
+                                                        anchors.fill: parent
+                                                        cursorShape: Qt.PointingHandCursor
+                                                        onClicked: settings.setDefaultThinkingFor(backendId, name,
+                                                                                                  modelData.value)
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }

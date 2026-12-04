@@ -3762,6 +3762,130 @@ private slots:
         f.chat->stop();
         QCOMPARE(f.chat->toolActivityMessageId(), QString());
     }
+
+    // -- Effort levels are per model. Medium stays unless that model drops it. --
+
+    void effortLevelsFollowTheModel()
+    {
+        const QString model = QStringLiteral("test-model");
+        struct Clear
+        {
+            QString backend;
+            QString model;
+            ~Clear()
+            {
+                QSettings qs;
+                const QString tail = backend + QLatin1Char('/') + model;
+                qs.remove(QStringLiteral("modelEffort/") + tail);
+                qs.remove(QStringLiteral("modelEffort/other-backend/") + model);
+                qs.remove(QStringLiteral("modelThinkDefault/") + tail);
+                qs.remove(QStringLiteral("modelReasoning/") + tail);
+                qs.remove(QStringLiteral("modelCapsUser/") + tail + QStringLiteral("/thinking"));
+                qs.sync();
+            }
+        } clear{QString(), model};
+
+        Fixture f(numbered);
+        QVERIFY(f.ok);
+        SettingsController &s = *f.settings;
+        clear.backend = s.currentBackendId();
+        const QString backend = clear.backend;
+
+        const auto choiceValues = [](const QVariantList &rows)
+        {
+            QStringList values;
+            for (const QVariant &v : rows)
+            {
+                values.append(v.toMap().value(QStringLiteral("value")).toString());
+            }
+            return values;
+        };
+
+        QCOMPARE(s.acceptedEffortsFor(backend, model),
+                 (QStringList{QStringLiteral("low"), QStringLiteral("medium"),
+                              QStringLiteral("high")}));
+        QCOMPARE(SettingsController::effortLabel(QStringLiteral("xhigh")), QStringLiteral("XHigh"));
+        QCOMPARE(SettingsController::effortLabel(QString()), QStringLiteral("Off"));
+        QCOMPARE(choiceValues(s.thinkingChoices()),
+                 (QStringList{QString(), QStringLiteral("low"), QStringLiteral("medium"),
+                              QStringLiteral("high")}));
+        QCOMPARE(s.models()->at(s.models()->indexOf(backend, model)).effortLevels,
+                 QStringLiteral("low,medium,high"));
+
+        // The old boolean meant Medium, and it is left stored when Medium is
+        // taken off this model.
+        {
+            QSettings raw;
+            raw.setValue(QStringLiteral("modelReasoning/%1/%2").arg(backend, model), true);
+            raw.sync();
+        }
+        QCOMPARE(s.defaultThinkingFor(backend, model), QStringLiteral("medium"));
+
+        s.setEffortAccepted(backend, model, QStringLiteral("medium"), false);
+        s.setEffortAccepted(backend, model, QStringLiteral("xhigh"), true);
+        QCOMPARE(s.acceptedEffortsFor(backend, model),
+                 (QStringList{QStringLiteral("low"), QStringLiteral("high"),
+                              QStringLiteral("xhigh")}));
+        QCOMPARE(s.defaultThinkingFor(backend, model), QString());
+        {
+            QSettings raw;
+            QVERIFY(!raw.contains(QStringLiteral("modelThinkDefault/%1/%2").arg(backend, model)));
+            const QString key = QStringLiteral("modelReasoning/%1/%2").arg(backend, model);
+            QCOMPARE(raw.value(key).toBool(), true);
+        }
+        QCOMPARE(choiceValues(s.thinkingChoices()),
+                 (QStringList{QString(), QStringLiteral("low"), QStringLiteral("high"),
+                              QStringLiteral("xhigh")}));
+        QCOMPARE(s.models()->at(s.models()->indexOf(backend, model)).effortDefault, QString());
+
+        // Medium comes back, and so does the old default. It was not rewritten.
+        s.setEffortAccepted(backend, model, QStringLiteral("medium"), true);
+        QCOMPARE(s.defaultThinkingFor(backend, model), QStringLiteral("medium"));
+
+        s.setDefaultThinkingFor(backend, model, QStringLiteral("high"));
+        QCOMPARE(s.defaultThinkingFor(backend, model), QStringLiteral("high"));
+        // A level this model is not offering is not stored over the real default.
+        s.setEffortAccepted(backend, model, QStringLiteral("xhigh"), false);
+        s.setDefaultThinkingFor(backend, model, QStringLiteral("xhigh"));
+        QCOMPARE(s.defaultThinkingFor(backend, model), QStringLiteral("high"));
+
+        s.setEffortAccepted(backend, model, QStringLiteral("medium"), false);
+        s.setEffortAccepted(backend, model, QStringLiteral("xhigh"), true);
+        s.setModelThinking(true);
+        f.chat->newChat();
+        QCOMPARE(f.chat->thinkingMode(), QStringLiteral("high"));
+        QCOMPARE(f.chat->activeThinkingMode(), QStringLiteral("high"));
+        QCOMPARE(f.chat->thinkingModeLabel(), QStringLiteral("High"));
+        QVERIFY(f.say(QStringLiteral("hello")));
+        QCOMPARE(f.ai.requests.last().value(QStringLiteral("reasoning_effort")).toString(),
+                 QStringLiteral("high"));
+
+        // This chat was saved at Medium. This model does not accept it, so the
+        // request is Off, and the saved word is still Medium.
+        f.chat->setThinkingMode(QStringLiteral("medium"));
+        QCOMPARE(f.chat->thinkingMode(), QStringLiteral("medium"));
+        QCOMPARE(f.chat->activeThinkingMode(), QString());
+        QCOMPARE(f.chat->thinkingModeLabel(), QStringLiteral("Off"));
+        QVERIFY(f.say(QStringLiteral("again")));
+        QCOMPARE(f.ai.requests.last().value(QStringLiteral("reasoning_effort")).toString(),
+                 QStringLiteral("none"));
+        QCOMPARE(f.store.conversation(f.chat->conversationId()).reasoningEffort,
+                 QStringLiteral("medium"));
+
+        s.setEffortAccepted(backend, model, QStringLiteral("medium"), true);
+        QCOMPARE(f.chat->thinkingMode(), QStringLiteral("medium"));
+        QCOMPARE(f.chat->activeThinkingMode(), QStringLiteral("medium"));
+        QCOMPARE(f.chat->thinkingModeLabel(), QStringLiteral("Medium"));
+
+        // The other host keeps its own set.
+        s.setEffortAccepted(QStringLiteral("other-backend"), model, QStringLiteral("medium"),
+                            false);
+        QVERIFY(s.acceptedEffortsFor(backend, model).contains(QStringLiteral("medium")));
+        QVERIFY(!s.acceptedEffortsFor(QStringLiteral("other-backend"), model)
+                    .contains(QStringLiteral("medium")));
+        QVERIFY(s.acceptedEffortsFor(QStringLiteral("other-backend"), model)
+                    .contains(QStringLiteral("low")));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestChatController)
