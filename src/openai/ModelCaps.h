@@ -4,6 +4,7 @@
 
 #include <QByteArray>
 #include <QString>
+#include <QStringList>
 #include <QUrl>
 
 ModelCaps capsFromModelId(const QString &id);
@@ -21,4 +22,14 @@ QUrl ollamaPsUrl(const QString &baseUrl);
 // model could not. This says what is going on and what to change in Shammy,
 // keeping Ollama's own words; any other error comes back unchanged.
 QString explainServerError(const QString &error, const QString &backendName, const QString &model);
+
+// A chat template that names the levels it accepts, as in
+// reasoning_effort "medium" is not supported ..., supported levels low, high, xhigh.
+// Empty when `error` is not that refusal.
+struct EffortRejection
+{
+    QString rejected;
+    QStringList supported;
+};
+EffortRejection effortRejectionFromError(const QString &error);
 int loadedContextFromOllamaPs(const QByteArray &json, const QString &model);

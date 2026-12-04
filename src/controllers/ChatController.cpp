@@ -2482,6 +2482,13 @@ bool ChatController::shouldForceFinalWrite(const QJsonArray &leftoverCalls) cons
 void ChatController::onFailed(const QString &err)
 {
     finishInterruptedReply();
+    // The template named the levels it accepts. Remember them for this model
+    // so the saved word (often Medium) is not sent again.
+    const EffortRejection rejected = effortRejectionFromError(err);
+    if (!rejected.supported.isEmpty())
+    {
+        m_settings->setAcceptedEfforts(m_genBackendId, m_genModel, rejected.supported);
+    }
     if (m_genAttached)
     {
         setError(explainServerError(err, m_store->backend(m_genBackendId).name, m_genModel));

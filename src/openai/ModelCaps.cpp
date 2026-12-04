@@ -150,8 +150,53 @@ int loadedContextFromOllamaPs(const QByteArray &json, const QString &model)
     return 0;
 }
 
+EffortRejection effortRejectionFromError(const QString &error)
+{
+    static const QRegularExpression re(
+        QStringLiteral("reasoning_effort\\s+\"([^\"]+)\"\\s+is not supported\\b")
+        + QStringLiteral(".*\\bsupported levels\\s+([^(\\n]+)"),
+        QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch m = re.match(error);
+    if (!m.hasMatch())
+    {
+        return {};
+    }
+    static const QStringList known{QStringLiteral("low"), QStringLiteral("medium"),
+                                   QStringLiteral("high"), QStringLiteral("xhigh")};
+    const QRegularExpression word(QStringLiteral("[^a-z]+"));
+    const QStringList words = m.captured(2).toLower().split(word, Qt::SkipEmptyParts);
+    EffortRejection out;
+    out.rejected = m.captured(1).trimmed().toLower();
+    for (const QString &level : known)
+    {
+        if (words.contains(level))
+        {
+            out.supported.append(level);
+        }
+    }
+    if (out.supported.isEmpty())
+    {
+        return {};
+    }
+    return out;
+}
+
 QString explainServerError(const QString &error, const QString &backendName, const QString &model)
 {
+    const EffortRejection effort = effortRejectionFromError(error);
+    if (!effort.supported.isEmpty())
+    {
+        const QString server = backendName.trimmed().isEmpty() ? QStringLiteral("The server")
+                                                               : backendName.trimmed();
+        const QString name = model.trimmed().isEmpty() ? QStringLiteral("this model")
+                                                       : model.trimmed();
+        const QString rejected = effort.rejected.isEmpty() ? QStringLiteral("that level")
+                                                           : effort.rejected;
+        const QString levels = effort.supported.join(QStringLiteral(", "));
+        return QStringLiteral("%1 does not accept \"%2\" for %3. It accepts %4. "
+                              "The next message will not send \"%2\".\n(%1 said: %5)")
+            .arg(server, rejected, name, levels, error.trimmed());
+    }
     static const QRegularExpression re(QStringLiteral("does not support (tools|thinking)\\b"),
                                        QRegularExpression::CaseInsensitiveOption);
     const QRegularExpressionMatch m = re.match(error);

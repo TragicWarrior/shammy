@@ -136,6 +136,9 @@ public:
     QStringList acceptedEffortsFor(const QString &backendId, const QString &model) const;
     Q_INVOKABLE void setEffortAccepted(const QString &backendId, const QString &model,
                                        const QString &level, bool on);
+    // Replace the accepted set. Unknown names are dropped. An empty list is ignored.
+    void setAcceptedEfforts(const QString &backendId, const QString &model,
+                            const QStringList &levels);
     // The default for new chats, or empty when the stored one is not accepted.
     Q_INVOKABLE QString defaultThinkingFor(const QString &backendId, const QString &model) const;
     Q_INVOKABLE void setDefaultThinkingFor(const QString &backendId, const QString &model,

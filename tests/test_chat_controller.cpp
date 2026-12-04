@@ -3886,6 +3886,59 @@ private slots:
         QVERIFY(s.acceptedEffortsFor(QStringLiteral("other-backend"), model)
                     .contains(QStringLiteral("low")));
     }
+
+    void aTemplateRejectionDropsThatEffort()
+    {
+        const QString model = QStringLiteral("test-model");
+        const QString err = QStringLiteral(
+            "reasoning_effort \"medium\" is not supported by the chat template, "
+            "supported levels low, high, xhigh");
+        struct Clear
+        {
+            QString backend;
+            QString model;
+            ~Clear()
+            {
+                QSettings qs;
+                const QString tail = backend + QLatin1Char('/') + model;
+                qs.remove(QStringLiteral("modelEffort/") + tail);
+                qs.remove(QStringLiteral("modelThinkDefault/") + tail);
+                qs.remove(QStringLiteral("modelCapsUser/") + tail + QStringLiteral("/thinking"));
+                qs.sync();
+            }
+        } clear{QString(), model};
+
+        Fixture f([err](int i, const QJsonObject &)
+                  {
+                      if (i == 0)
+                      {
+                          return FakeOpenAi::Reply{FakeOpenAi::Fail, err, {}, {}};
+                      }
+                      return FakeOpenAi::text(QStringLiteral("ok"));
+                  });
+        QVERIFY(f.ok);
+        SettingsController &s = *f.settings;
+        clear.backend = s.currentBackendId();
+        s.setModelThinking(true);
+        s.setDefaultThinkingFor(clear.backend, model, QStringLiteral("medium"));
+        f.chat->newChat();
+        QVERIFY(f.say(QStringLiteral("hello")));
+        QCOMPARE(f.ai.requests.first().value(QStringLiteral("reasoning_effort")).toString(),
+                 QStringLiteral("medium"));
+        QVERIFY2(f.chat->errorBanner().contains(QLatin1String("will not send \"medium\"")),
+                 qPrintable(f.chat->errorBanner()));
+        QCOMPARE(s.acceptedEffortsFor(clear.backend, model),
+                 (QStringList{QStringLiteral("low"), QStringLiteral("high"),
+                              QStringLiteral("xhigh")}));
+        QCOMPARE(f.chat->thinkingMode(), QStringLiteral("medium"));
+        QCOMPARE(f.chat->activeThinkingMode(), QString());
+
+        QVERIFY(f.say(QStringLiteral("again")));
+        QCOMPARE(f.ai.requests.last().value(QStringLiteral("reasoning_effort")).toString(),
+                 QStringLiteral("none"));
+        QCOMPARE(f.store.conversation(f.chat->conversationId()).reasoningEffort,
+                 QStringLiteral("medium"));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestChatController)

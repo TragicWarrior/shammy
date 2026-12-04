@@ -566,6 +566,34 @@ void SettingsController::setEffortAccepted(const QString &backendId, const QStri
     }
 }
 
+void SettingsController::setAcceptedEfforts(const QString &backendId, const QString &model,
+                                            const QStringList &levels)
+{
+    if (backendId.isEmpty() || model.isEmpty() || levels.isEmpty())
+    {
+        return;
+    }
+    QStringList ordered;
+    for (const QString &known : kEffortLevels)
+    {
+        if (levels.contains(known, Qt::CaseInsensitive))
+        {
+            ordered.append(known);
+        }
+    }
+    if (ordered.isEmpty() || acceptedEffortsFor(backendId, model) == ordered)
+    {
+        return;
+    }
+    m_qs.setValue(effortKeyFor(backendId, model), ordered.join(QLatin1Char(',')));
+    refreshEffortRow(backendId, model);
+    if (backendId == m_backendId && model == m_model)
+    {
+        emit effortChoicesChanged();
+        emit defaultThinkingModeChanged();
+    }
+}
+
 QString SettingsController::storedThinkingDefault(const QString &backendId,
                                                   const QString &model) const
 {

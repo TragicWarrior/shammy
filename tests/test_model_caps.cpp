@@ -57,6 +57,21 @@ private slots:
         QVERIFY(k.startsWith(QLatin1String("The server turned the request down because it does not support thinking for gemma3:4b.")));
         QVERIFY(k.endsWith(QStringLiteral("(The server said: ") + think + QLatin1Char(')')));
 
+        const QString levels = QStringLiteral(
+            "reasoning_effort \"medium\" is not supported by the chat template, "
+            "supported levels low, high, xhigh (HTTP 400)");
+        const EffortRejection got = effortRejectionFromError(levels);
+        QCOMPARE(got.rejected, QStringLiteral("medium"));
+        QCOMPARE(got.supported,
+                 (QStringList{QStringLiteral("low"), QStringLiteral("high"),
+                              QStringLiteral("xhigh")}));
+        const QString explained =
+            explainServerError(levels, QStringLiteral("llama.cpp"), QStringLiteral("qwen"));
+        QVERIFY(explained.contains(QLatin1String("does not accept \"medium\" for qwen")));
+        QVERIFY(explained.contains(QLatin1String("It accepts low, high, xhigh")));
+        const QString tail = QStringLiteral("(llama.cpp said: ") + levels + QLatin1Char(')');
+        QVERIFY(explained.endsWith(tail));
+
         // Anything else is left as it was.
         for (const QString &other : {QStringLiteral("model exploded (HTTP 500)"), QStringLiteral("connection refused"),
                                      QStringLiteral("this does not support toolsets"), QString()})
