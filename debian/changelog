@@ -1,3 +1,20 @@
+shammy (0.16.0-1) unstable; urgency=medium
+
+  * The model picker names the server a model is on. An address that the
+    local hosts file names is shown as that name, with the port.
+  * Each model has its own thinking effort. When the server names the
+    levels it accepts, those are the ones that can be turned on. A level
+    it leaves out stays off. If a turn sends a level the server rejects,
+    that turn is sent again with thinking off.
+  * The context size list includes 160K.
+  * Vision, Tools, Thinking, and Audio are sliders. The sliders and pills
+    in Settings are a little smaller.
+  * Compaction follows the server's token count. A summary that is cut
+    short keeps the history it could not cover, and artifacts are kept
+    and named.
+
+ -- Bryan Christ <bryan.christ@gmail.com>  Fri, 04 Dec 2026 17:48:37 -0600
+
 shammy (0.15.6-1) unstable; urgency=medium
 
   * Settings can edit an existing MCP server. Edit opens the name,
