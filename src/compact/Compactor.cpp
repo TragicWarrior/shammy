@@ -1,7 +1,124 @@
 #include "compact/Compactor.h"
 
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QStringList>
 #include <QtGlobal>
+
+namespace
+{
+
+constexpr int kBodyClip = 4000;
+constexpr int kReasoningClip = 800;
+constexpr int kToolResultClip = 2000;
+constexpr int kPriorSummaryClip = 8000;
+
+QString clip(const QString &s, int maxChars)
+{
+    if (maxChars < 1 || s.size() <= maxChars)
+    {
+        return s;
+    }
+    const int head = maxChars * 2 / 3;
+    const int tail = maxChars - head - 5;
+    return s.left(head) + QStringLiteral("\n...\n") + s.right(qMax(0, tail));
+}
+
+QStringList toolNames(const QString &toolCallsJson)
+{
+    QStringList names;
+    const QJsonDocument doc = QJsonDocument::fromJson(toolCallsJson.toUtf8());
+    if (!doc.isArray())
+    {
+        return names;
+    }
+    for (const QJsonValue &v : doc.array())
+    {
+        const QJsonObject o = v.toObject();
+        const QJsonObject fn = o.value(QStringLiteral("function")).toObject();
+        QString name = fn.value(QStringLiteral("name")).toString();
+        if (name.isEmpty())
+        {
+            name = o.value(QStringLiteral("name")).toString();
+        }
+        if (!name.isEmpty())
+        {
+            names.append(name);
+        }
+    }
+    return names;
+}
+
+QString attachmentName(const ContentPart &p)
+{
+    if (!p.title.trimmed().isEmpty())
+    {
+        return p.title.trimmed();
+    }
+    if (!p.identifier.trimmed().isEmpty())
+    {
+        return p.identifier.trimmed();
+    }
+    return p.mime.trimmed();
+}
+
+// One turn. Tool results are a name plus a clipped result. Image bytes are
+// left out; only the attachment's name is kept.
+QString formatTurn(const ChatMessage &m)
+{
+    QStringList lines;
+    if (m.role == QLatin1String("tool"))
+    {
+        QString name;
+        QString result = m.content;
+        const int end = result.startsWith(QLatin1Char('[')) ? result.indexOf(QLatin1Char(']')) : -1;
+        const int nl = result.indexOf(QLatin1Char('\n'));
+        if (end > 1 && nl == end + 1)
+        {
+            name = result.mid(1, end - 1);
+            result = result.mid(nl + 1);
+        }
+        QString line = QStringLiteral("[tool] ");
+        if (!name.isEmpty())
+        {
+            line += name + QStringLiteral(": ");
+        }
+        line += clip(result, kToolResultClip);
+        lines.append(line);
+    }
+    else
+    {
+        if (!m.content.trimmed().isEmpty())
+        {
+            lines.append(clip(m.content, kBodyClip));
+        }
+        const QStringList names = toolNames(m.toolCallsJson);
+        if (!names.isEmpty())
+        {
+            lines.append(QStringLiteral("[tool] ") + names.join(QStringLiteral(", ")));
+        }
+    }
+    if (!m.reasoning.trimmed().isEmpty())
+    {
+        lines.append(QStringLiteral("[reasoning] ") + clip(m.reasoning, kReasoningClip));
+    }
+    for (const ContentPart &p : m.attachments)
+    {
+        const QString name = attachmentName(p);
+        if (!name.isEmpty())
+        {
+            lines.append(QStringLiteral("[attachment] ") + name);
+        }
+    }
+    if (lines.isEmpty())
+    {
+        return {};
+    }
+    return m.role + QStringLiteral(":\n") + lines.join(QLatin1Char('\n')) + QStringLiteral("\n\n");
+}
+
+} // namespace
 
 int Compact::clampThreshold(int percent)
 {
@@ -148,43 +265,71 @@ Compact::Plan Compact::plan(const QVector<ChatMessage> &msgs, int keepUserTurns)
     return p;
 }
 
-static QString clip(const QString &s, int maxChars)
-{
-    if (s.size() <= maxChars)
-    {
-        return s;
-    }
-    const int head = maxChars * 2 / 3;
-    const int tail = maxChars - head - 5;
-    return s.left(head) + QStringLiteral("\n...\n") + s.right(qMax(0, tail));
-}
-
 QString Compact::transcript(const QVector<ChatMessage> &msgs, int maxChars)
 {
-    QString out;
+    if (maxChars < 1)
+    {
+        maxChars = kTranscriptMaxChars;
+    }
+    QStringList priors;
+    QVector<ChatMessage> turns;
     for (const ChatMessage &m : msgs)
     {
-        QString body = m.content;
-        if (!m.reasoning.isEmpty())
+        if (isCompactMessage(m))
         {
-            body += QStringLiteral("\n[reasoning] ") + m.reasoning;
+            if (!m.content.trimmed().isEmpty())
+            {
+                priors.append(clip(m.content.trimmed(), kPriorSummaryClip));
+            }
         }
-        if (body.trimmed().isEmpty())
+        else
+        {
+            turns.append(m);
+        }
+    }
+
+    // Newest blocks first, until the budget is gone. What does not fit is the
+    // older end of the span, which is the part a second compact already covered.
+    QStringList blocks;
+    int used = 0;
+    bool droppedOlder = false;
+    for (int i = turns.size() - 1; i >= 0; --i)
+    {
+        const QString block = formatTurn(turns.at(i));
+        if (block.isEmpty())
         {
             continue;
         }
-        out += m.role;
-        out += QLatin1Char(':');
-        out += QLatin1Char('\n');
-        out += clip(body, 4000);
-        out += QLatin1Char('\n');
-        out += QLatin1Char('\n');
-        if (out.size() >= maxChars)
+        if (used + block.size() > maxChars)
         {
-            out.truncate(maxChars);
-            out += QStringLiteral("\n...");
+            if (used == 0)
+            {
+                QString cut = block.left(maxChars);
+                cut += QStringLiteral("\n...");
+                blocks.prepend(cut);
+                used = cut.size();
+            }
+            droppedOlder = true;
             break;
         }
+        blocks.prepend(block);
+        used += block.size();
+    }
+
+    QString out;
+    if (!priors.isEmpty())
+    {
+        out += QStringLiteral("Previous summary:\n");
+        out += priors.join(QStringLiteral("\n\n"));
+        out += QStringLiteral("\n\n");
+    }
+    if (droppedOlder)
+    {
+        out += QStringLiteral("...\n\n");
+    }
+    for (const QString &block : blocks)
+    {
+        out += block;
     }
     return out;
 }

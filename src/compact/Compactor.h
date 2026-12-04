@@ -49,6 +49,8 @@ QString helpText();
 QString unknownCommandText(const QString &name);
 bool isCompactMessage(const ChatMessage &m);
 Plan plan(const QVector<ChatMessage> &msgs, int keepUserTurns = kKeepUserTurns);
+// Fills `maxChars` from the end of the span, so the turns next to the kept
+// tail stay. A previous summary is its own block and does not spend that budget.
 QString transcript(const QVector<ChatMessage> &msgs, int maxChars = kTranscriptMaxChars);
 QVector<ChatMessage> summaryRequest(const QString &transcriptText, const QString &extra);
 QString storedSummaryBody(const QString &modelSummary);

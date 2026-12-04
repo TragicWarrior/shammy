@@ -936,6 +936,47 @@ void Store::deleteArtifactsForMessages(const QStringList &messageIds)
         emit artifactsChanged(conv);
 }
 
+void Store::retargetArtifacts(const QStringList &fromMessageIds, const QString &toMessageId)
+{
+    if (toMessageId.isEmpty())
+    {
+        return;
+    }
+    QSet<QString> touched;
+    m_db.transaction();
+    QSqlQuery find(m_db);
+    find.prepare(QStringLiteral(
+        "SELECT DISTINCT conversation_id FROM artifacts WHERE message_id = ?"));
+    QSqlQuery upd(m_db);
+    upd.prepare(QStringLiteral(
+        "UPDATE artifacts SET message_id = ? WHERE message_id = ?"));
+    for (const QString &id : fromMessageIds)
+    {
+        if (id.isEmpty() || id == toMessageId)
+        {
+            continue;
+        }
+        find.addBindValue(id);
+        if (find.exec())
+        {
+            while (find.next())
+            {
+                touched.insert(find.value(0).toString());
+            }
+        }
+        find.finish();
+        upd.addBindValue(toMessageId);
+        upd.addBindValue(id);
+        upd.exec();
+        upd.finish();
+    }
+    m_db.commit();
+    for (const QString &conv : touched)
+    {
+        emit artifactsChanged(conv);
+    }
+}
+
 void Store::deleteArtifactsForConversation(const QString &conversationId)
 {
     QSqlQuery q(m_db);

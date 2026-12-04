@@ -23,6 +23,7 @@
 #include <QImage>
 #include <QTextDocument>
 #include <QHash>
+#include <QSet>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -607,17 +608,11 @@ int ChatController::contextLimit() const
     return m_settings->contextSize();
 }
 
+// Token counts. The context meter and the "Compacted · A → B" line both
+// print this; the percent coloring uses the raw numbers, not the label.
 static QString formatUsageSize(int n)
 {
-    if (n < 1024)
-    {
-        return QString::number(n) + QStringLiteral(" B");
-    }
-    if (n % 1024 == 0)
-    {
-        return QString::number(n / 1024) + QStringLiteral(" KB");
-    }
-    return QString::number(double(n) / 1024.0, 'f', 1) + QStringLiteral(" KB");
+    return QString::number(n) + QStringLiteral(" tokens");
 }
 
 QString ChatController::contextUsageLabel() const
@@ -660,6 +655,10 @@ void ChatController::onUsage(int promptTokens, int completionTokens, int totalTo
         return;
     }
     m_promptTokensEst = promptTokens;
+    // The server counted the prompt it actually saw, including the system
+    // prompt and tool schemas. The character estimate does not.
+    m_serverUsage = used;
+    m_serverUsageConv = m_genConvId.isEmpty() ? m_convId : m_genConvId;
     if (used != m_contextUsed)
     {
         m_contextUsed = used;
@@ -741,6 +740,9 @@ void ChatController::beginSession(bool priv)
     emit emptyHintChanged();
     loadArtifacts();
     m_suppressAutoCompact = false;
+    m_autoCompactPasses = 0;
+    m_serverUsage = -1;
+    m_serverUsageConv.clear();
     setCompactStatus({});
     clearReplyQuote();
     refreshContextUsage();
@@ -823,6 +825,9 @@ void ChatController::openConversation(const QString &id)
     emit conversationChanged();
     loadArtifacts();
     m_suppressAutoCompact = false;
+    m_autoCompactPasses = 0;
+    m_serverUsage = -1;
+    m_serverUsageConv.clear();
     setCompactStatus({});
     clearReplyQuote();
     // Switching into a chat starts with the preview pane closed rather than
@@ -1397,6 +1402,7 @@ bool ChatController::send()
         return false;
     }
     m_suppressAutoCompact = false;
+    m_autoCompactPasses = 0;
     QVector<ContentPart> images;
     const QString extra = attachmentsText(&images);
     if (text.isEmpty() && extra.isEmpty() && images.isEmpty())
@@ -2424,7 +2430,12 @@ void ChatController::onFinished(const QString &reason)
     emit emptyHintChanged();
     if (wasAttached)
     {
-        refreshContextUsage();
+        // A server total stands until the message set changes. Replacing it
+        // here with the character estimate made auto-compact fire late.
+        if (!(m_serverUsage >= 0 && m_serverUsageConv == m_convId))
+        {
+            refreshContextUsage();
+        }
         maybeAutoCompact();
     }
 }
@@ -3056,25 +3067,134 @@ void ChatController::compact(const QString &extra)
     startCompact(extra, false);
 }
 
+QString ChatController::summarizedArtifactNote(const QVector<ChatMessage> &msgs) const
+{
+    QSet<QString> ids;
+    for (const ChatMessage &m : msgs)
+    {
+        if (!m.id.isEmpty())
+        {
+            ids.insert(m.id);
+        }
+    }
+    if (ids.isEmpty())
+    {
+        return {};
+    }
+    QList<Artifact> arts;
+    if (m_private)
+    {
+        for (int i = 0; i < m_artifacts.rowCount(); ++i)
+        {
+            arts.append(m_artifacts.at(i));
+        }
+    }
+    else if (m_store && !m_convId.isEmpty())
+    {
+        arts = m_store->artifactsForConversation(m_convId);
+    }
+    QStringList lines;
+    for (const Artifact &a : arts)
+    {
+        if (!ids.contains(a.messageId))
+        {
+            continue;
+        }
+        QString title = a.title.trimmed();
+        if (title.isEmpty())
+        {
+            title = a.identifier.trimmed();
+        }
+        const QString ident = a.identifier.trimmed();
+        if (title.isEmpty())
+        {
+            continue;
+        }
+        if (ident.isEmpty() || ident == title)
+        {
+            lines.append(QStringLiteral("- %1").arg(title));
+        }
+        else
+        {
+            lines.append(QStringLiteral("- %1 (%2)").arg(title, ident));
+        }
+    }
+    if (lines.isEmpty())
+    {
+        return {};
+    }
+    return QStringLiteral("\nArtifacts from the summarized turns:\n")
+           + lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
+}
+
+void ChatController::retargetCompactArtifacts(const QStringList &fromIds, const QString &toId)
+{
+    if (fromIds.isEmpty() || toId.isEmpty())
+    {
+        return;
+    }
+    if (!m_private)
+    {
+        if (m_store)
+        {
+            m_store->retargetArtifacts(fromIds, toId);
+        }
+        loadArtifacts();
+        return;
+    }
+    const QSet<QString> from(fromIds.cbegin(), fromIds.cend());
+    QList<Artifact> items;
+    bool changed = false;
+    for (int i = 0; i < m_artifacts.rowCount(); ++i)
+    {
+        Artifact a = m_artifacts.at(i);
+        if (from.contains(a.messageId))
+        {
+            a.messageId = toId;
+            changed = true;
+        }
+        items.append(a);
+    }
+    if (changed)
+    {
+        applyArtifactItems(items);
+    }
+}
+
+bool ChatController::contextOverCompactThreshold() const
+{
+    const qint64 lim = contextLimit();
+    if (lim <= 0)
+    {
+        return false;
+    }
+    qint64 used = m_contextUsed;
+    if (m_serverUsage >= 0 && m_serverUsageConv == m_convId)
+    {
+        used = m_serverUsage;
+    }
+    // 64-bit: a large window times the percent overflows a 32-bit int.
+    const qint64 mark = lim * m_settings->compactionThreshold();
+    return used * 100 >= mark;
+}
+
 void ChatController::maybeAutoCompact()
 {
     if (m_suppressAutoCompact || m_compacting || m_streaming || !m_genConvId.isEmpty())
     {
         return;
     }
-    const int lim = contextLimit();
-    if (lim <= 0)
-    {
-        return;
-    }
-    if (m_contextUsed * 100 < lim * m_settings->compactionThreshold())
+    // A fresh reply starts the count over. The follow-up calls startCompact
+    // itself, so it does not come through here.
+    m_autoCompactPasses = 0;
+    if (!contextOverCompactThreshold())
     {
         return;
     }
     startCompact({}, true);
 }
 
-void ChatController::startCompact(const QString &extra, bool automatic)
+void ChatController::startCompact(const QString &extra, bool automatic, int keepTurns)
 {
     if (m_streaming || m_compacting || !m_genConvId.isEmpty())
     {
@@ -3086,7 +3206,10 @@ void ChatController::startCompact(const QString &extra, bool automatic)
         setError(QStringLiteral("Select a model first."));
         return;
     }
-    const int keepTurns = automatic ? Compact::kKeepUserTurns : 1;
+    if (keepTurns < 1)
+    {
+        keepTurns = automatic ? Compact::kKeepUserTurns : 1;
+    }
     m_pendingPlan = Compact::plan(m_messages.all(), keepTurns);
     if (!m_pendingPlan.canCompact())
     {
@@ -3113,6 +3236,10 @@ void ChatController::startCompact(const QString &extra, bool automatic)
     ensureConversation();
     m_compactConvId = m_convId;
     m_usedBeforeCompact = m_contextUsed;
+    if (m_serverUsage >= 0 && m_serverUsageConv == m_convId)
+    {
+        m_usedBeforeCompact = m_serverUsage;
+    }
     m_autoCompact = automatic;
     m_compacting = true;
     emit compactingChanged();
@@ -3125,7 +3252,9 @@ void ChatController::startCompact(const QString &extra, bool automatic)
     req.apiKey = b.apiKey;
     req.ollamaNative = m_settings->backendIsOllama(b.id);
     req.model = m_settings->currentModel();
-    req.messages = Compact::summaryRequest(Compact::transcript(m_pendingPlan.summarized), extra);
+    QString transcript = Compact::transcript(m_pendingPlan.summarized);
+    transcript += summarizedArtifactNote(m_pendingPlan.summarized);
+    req.messages = Compact::summaryRequest(transcript, extra);
     req.temperature = 0.2;
     req.maxTokens = 2048;
     req.contextSize = m_settings->contextSize();
@@ -3133,7 +3262,7 @@ void ChatController::startCompact(const QString &extra, bool automatic)
     m_client->completeChat(req);
 }
 
-void ChatController::onCompactCompleted(const QString &text)
+void ChatController::onCompactCompleted(const QString &text, const QString &finishReason)
 {
     if (!m_compacting)
     {
@@ -3144,15 +3273,28 @@ void ChatController::onCompactCompleted(const QString &text)
         finishCompacting();
         return;
     }
+    const QString reason = finishReason.trimmed().isEmpty() ? QStringLiteral("stop")
+                                                            : finishReason.trimmed();
+    // A summary cut off by the token cap, or an empty one, is not applied.
+    // Deleting the source turns would throw away history the summary missed.
+    // Do not ask again immediately: the same span would be cut off again.
+    if (text.trimmed().isEmpty() || reason == QLatin1String("length"))
+    {
+        finishCompacting();
+        setCompactStatus(QStringLiteral("Summary was cut short. Earlier turns were kept."));
+        return;
+    }
+    QStringList summarizedIds;
+    for (const ChatMessage &m : m_pendingPlan.summarized)
+    {
+        if (!m.id.isEmpty())
+        {
+            summarizedIds.append(m.id);
+        }
+    }
     if (!m_private)
     {
-        QStringList ids;
-        for (const ChatMessage &m : m_pendingPlan.summarized)
-        {
-            if (!m.id.isEmpty())
-                ids.append(m.id);
-        }
-        m_store->deleteMessages(ids);
+        m_store->deleteMessages(summarizedIds);
     }
     ChatMessage sum;
     sum.id = newId();
@@ -3166,6 +3308,9 @@ void ChatController::onCompactCompleted(const QString &text)
         at = m_pendingPlan.tail.first().createdAt - 1;
     sum.createdAt = at > 0 ? at : nowMs();
     persistMessage(sum);
+    // The files stay. They hang off the summary, which is the turn that now
+    // stands for the messages that produced them.
+    retargetCompactArtifacts(summarizedIds, sum.id);
 
     QVector<ChatMessage> next;
     next.append(sum);
@@ -3174,17 +3319,34 @@ void ChatController::onCompactCompleted(const QString &text)
 
     const int before = m_usedBeforeCompact;
     const int lim = contextLimit();
+    // The message set changed, so the server total is for a prompt we no
+    // longer send. The meter falls back to the character estimate.
+    m_serverUsage = -1;
+    m_serverUsageConv.clear();
     m_contextUsed = -1;
     refreshContextUsage();
     const int after = m_contextUsed;
     const int pctBefore = (lim > 0) ? qRound(100.0 * double(before) / double(lim)) : 0;
     const int pctAfter = (lim > 0) ? qRound(100.0 * double(after) / double(lim)) : 0;
-    m_suppressAutoCompact = m_autoCompact;
+    const bool automatic = m_autoCompact;
     finishCompacting();
     setCompactStatus(QStringLiteral("Compacted · %1 → %2 (%3% → %4%)")
                          .arg(formatUsageSize(before), formatUsageSize(after))
                          .arg(pctBefore)
                          .arg(pctAfter));
+    if (!automatic)
+    {
+        return;
+    }
+    ++m_autoCompactPasses;
+    // One follow-up, keeping a single user turn, when the summary finished
+    // but the chat is still over the line. A third pass does not run.
+    if (m_autoCompactPasses < 2 && contextOverCompactThreshold())
+    {
+        startCompact({}, true, 1);
+        return;
+    }
+    m_suppressAutoCompact = true;
 }
 
 void ChatController::onCompactFailed(const QString &err)
