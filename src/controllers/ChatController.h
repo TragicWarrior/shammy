@@ -16,6 +16,7 @@
 #include "skills/Skills.h"
 #include "websearch/WebSearch.h"
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QJsonArray>
 #include <QList>
@@ -28,6 +29,10 @@
 
 class QEvent;
 class QMimeData;
+
+// Output tokens over the time the model spent writing them. Empty until a
+// fraction of a second has passed, so the first token does not flash a spike.
+QString formatTokensPerSecond(int outputTokens, qint64 elapsedMs);
 
 class ChatController : public QObject
 {
@@ -79,6 +84,8 @@ class ChatController : public QObject
     Q_PROPERTY(int contextUsed READ contextUsed NOTIFY contextUsageChanged)
     Q_PROPERTY(int contextLimit READ contextLimit NOTIFY contextUsageChanged)
     Q_PROPERTY(QString contextUsageLabel READ contextUsageLabel NOTIFY contextUsageChanged)
+    // Decode rate of the reply on screen. Empty when this chat has no rate yet.
+    Q_PROPERTY(QString tokensPerSecondLabel READ tokensPerSecondLabel NOTIFY tokensPerSecondChanged)
     Q_PROPERTY(bool compacting READ compacting NOTIFY compactingChanged)
     Q_PROPERTY(QString compactStatus READ compactStatus NOTIFY compactStatusChanged)
     Q_PROPERTY(bool webSearch READ webSearch WRITE setWebSearch NOTIFY webSearchChanged)
@@ -151,6 +158,7 @@ public:
     int contextUsed() const { return m_contextUsed; }
     int contextLimit() const;
     QString contextUsageLabel() const;
+    QString tokensPerSecondLabel() const;
     bool compacting() const { return m_compacting; }
     QString compactStatus() const { return m_compactStatus; }
     bool webSearch() const { return m_webSearch; }
@@ -230,6 +238,7 @@ signals:
     void emptyHintChanged();
     void thinkingModeChanged();
     void contextUsageChanged();
+    void tokensPerSecondChanged();
     void compactingChanged();
     void compactStatusChanged();
     void webSearchChanged();
@@ -304,6 +313,11 @@ private:
     void beginSession(bool priv);
     void refreshContextUsage();
     void onUsage(int promptTokens, int completionTokens, int totalTokens);
+    // Count text the model just wrote, and fold a finished request into the rate.
+    void noteGeneratedText(const QString &text);
+    void rollTpsLeg();
+    void resetTps();
+    void publishTps();
     static int estimateTokens(const QString &text);
     void maybeAutoCompact();
     bool contextOverCompactThreshold() const;
@@ -454,6 +468,17 @@ private:
     // character estimate is all we have (a chat just opened, or just compacted).
     int m_serverUsage = -1;
     QString m_serverUsageConv;
+    // Decode rate for m_tpsConvId. The clock runs only while a request is
+    // writing; tool time between requests is not included. A leg is one
+    // model request. The server's completion count replaces the estimate.
+    QElapsedTimer m_tpsTimer;
+    qint64 m_tpsFrozenMs = 0;
+    int m_tpsTokensBefore = 0;
+    int m_tpsCharsLeg = 0;
+    int m_tpsEstLeg = 0;
+    int m_tpsServerLeg = -1;
+    QString m_tpsConvId;
+    QString m_tpsShown;
     bool m_compacting = false;
     bool m_autoCompact = false;
     bool m_suppressAutoCompact = false;
