@@ -249,7 +249,7 @@ ApplicationWindow {
                     }
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
-                        anchors.right: usageLab.left
+                        anchors.right: tpsLab.left
                         anchors.rightMargin: 10
                         visible: chat.compacting
                         text: ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"][compactSpin]
@@ -267,7 +267,7 @@ ApplicationWindow {
                     Text {
                         // The server is running a smaller context than the one set here.
                         anchors.verticalCenter: parent.verticalCenter
-                        anchors.right: usageLab.left
+                        anchors.right: tpsLab.left
                         anchors.rightMargin: 32
                         visible: text !== ""
                         text: settings.contextWarningLabel
@@ -279,6 +279,18 @@ ApplicationWindow {
                             cursorShape: Qt.PointingHandCursor
                             onClicked: settingsSheet.open()
                         }
+                    }
+                    Text {
+                        id: tpsLab
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.right: usageLab.left
+                        anchors.rightMargin: text.length > 0 ? 10 : 0
+                        width: text.length > 0 ? implicitWidth : 0
+                        visible: text.length > 0
+                        text: chat.tokensPerSecondLabel
+                        color: Theme.muted
+                        font.pixelSize: 12
+                        font.family: Theme.mono
                     }
                     Text {
                         id: usageLab

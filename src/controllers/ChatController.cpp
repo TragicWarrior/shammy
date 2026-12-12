@@ -651,6 +651,89 @@ QString ChatController::contextUsageLabel() const
     return label;
 }
 
+QString formatTokensPerSecond(int outputTokens, qint64 elapsedMs)
+{
+    // The first tokens arrive in a burst. Wait a moment before showing a rate.
+    if (outputTokens <= 0 || elapsedMs < 250)
+    {
+        return {};
+    }
+    const double rate = double(outputTokens) * 1000.0 / double(elapsedMs);
+    if (rate < 10.0)
+    {
+        return QString::number(rate, 'f', 1) + QStringLiteral(" tps");
+    }
+    return QString::number(qRound(rate)) + QStringLiteral(" tps");
+}
+
+QString ChatController::tokensPerSecondLabel() const
+{
+    if (m_tpsConvId.isEmpty() || m_tpsConvId != m_convId)
+    {
+        return {};
+    }
+    const qint64 live = m_tpsTimer.isValid() ? m_tpsTimer.elapsed() : 0;
+    const int leg = m_tpsServerLeg >= 0 ? m_tpsServerLeg : m_tpsEstLeg;
+    return formatTokensPerSecond(m_tpsTokensBefore + leg, m_tpsFrozenMs + live);
+}
+
+void ChatController::noteGeneratedText(const QString &text)
+{
+    if (text.isEmpty() || m_tpsConvId.isEmpty())
+    {
+        return;
+    }
+    if (!m_tpsTimer.isValid())
+    {
+        m_tpsTimer.start();
+    }
+    // The server's count for this request replaces the character estimate.
+    if (m_tpsServerLeg < 0)
+    {
+        m_tpsCharsLeg += text.size();
+        m_tpsEstLeg = qMax(1, (m_tpsCharsLeg + 3) / 4);
+    }
+    publishTps();
+}
+
+void ChatController::rollTpsLeg()
+{
+    if (m_tpsTimer.isValid())
+    {
+        m_tpsFrozenMs += m_tpsTimer.elapsed();
+        m_tpsTimer.invalidate();
+    }
+    const int leg = m_tpsServerLeg >= 0 ? m_tpsServerLeg : m_tpsEstLeg;
+    m_tpsTokensBefore += leg;
+    m_tpsCharsLeg = 0;
+    m_tpsEstLeg = 0;
+    m_tpsServerLeg = -1;
+    publishTps();
+}
+
+void ChatController::resetTps()
+{
+    m_tpsTimer.invalidate();
+    m_tpsFrozenMs = 0;
+    m_tpsTokensBefore = 0;
+    m_tpsCharsLeg = 0;
+    m_tpsEstLeg = 0;
+    m_tpsServerLeg = -1;
+    m_tpsConvId = m_genConvId;
+    publishTps();
+}
+
+void ChatController::publishTps()
+{
+    const QString next = tokensPerSecondLabel();
+    if (next == m_tpsShown)
+    {
+        return;
+    }
+    m_tpsShown = next;
+    emit tokensPerSecondChanged();
+}
+
 void ChatController::refreshContextUsage()
 {
     int used = 0;
@@ -682,6 +765,15 @@ void ChatController::onUsage(int promptTokens, int completionTokens, int totalTo
     // prompt and tool schemas. The character estimate does not.
     m_serverUsage = used;
     m_serverUsageConv = m_genConvId.isEmpty() ? m_convId : m_genConvId;
+    if (completionTokens > 0 && !m_tpsConvId.isEmpty())
+    {
+        if (!m_tpsTimer.isValid())
+        {
+            m_tpsTimer.start();
+        }
+        m_tpsServerLeg = completionTokens;
+        publishTps();
+    }
     if (used != m_contextUsed)
     {
         m_contextUsed = used;
@@ -769,6 +861,7 @@ void ChatController::beginSession(bool priv)
     setCompactStatus({});
     clearReplyQuote();
     refreshContextUsage();
+    publishTps();
 }
 
 void ChatController::openConversation(const QString &id)
@@ -857,6 +950,7 @@ void ChatController::openConversation(const QString &id)
     // carrying the previous chat's open pane over.
     setArtifactPaneOpen(false);
     refreshContextUsage();
+    publishTps();
     if (reattach && !m_streaming)
     {
         m_streaming = true;
@@ -1855,6 +1949,7 @@ void ChatController::startGeneration()
         m_genBackendId = m_settings->currentBackendId();
         m_genThinking = activeThinkingMode();
         m_effortRetried = false;
+        resetTps();
         emit generatingConversationChanged();
     }
     m_streaming = m_genAttached;
@@ -1900,6 +1995,7 @@ void ChatController::startGeneration()
 void ChatController::onChunk(const QString &text)
 {
     genAppendAssistantDelta(text);
+    noteGeneratedText(text);
     if (!m_genAttached)
     {
         return;
@@ -1915,6 +2011,7 @@ void ChatController::onChunk(const QString &text)
 void ChatController::onReasoning(const QString &text)
 {
     genAppendReasoningDelta(text);
+    noteGeneratedText(text);
     if (!m_genAttached)
     {
         return;
@@ -1929,6 +2026,7 @@ void ChatController::onReasoning(const QString &text)
 
 void ChatController::onToolDelta(int index, const QString &id, const QString &name, const QString &args)
 {
+    noteGeneratedText(args);
     AccTool &t = m_accTools[index];
     if (!id.isEmpty())
         t.id = id;
@@ -2391,6 +2489,8 @@ void ChatController::finishInterruptedReply()
 
 void ChatController::onFinished(const QString &reason)
 {
+    // Stop the decode clock before tools run, so their time is not in the rate.
+    rollTpsLeg();
     // The model is loaded now, so the server can say what context it really has.
     m_settings->probeLoadedContext();
     if (reason == QLatin1String("aborted"))

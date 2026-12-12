@@ -2726,6 +2726,16 @@ private slots:
         QCOMPARE(spy.count(), 3);
     }
 
+    void tokensPerSecondReadsOutputOverTime()
+    {
+        QCOMPARE(formatTokensPerSecond(0, 1000), QString());
+        QCOMPARE(formatTokensPerSecond(40, 200), QString());
+        QCOMPARE(formatTokensPerSecond(40, 1000), QStringLiteral("40 tps"));
+        QCOMPARE(formatTokensPerSecond(5, 1000), QStringLiteral("5.0 tps"));
+        QCOMPARE(formatTokensPerSecond(25, 500), QStringLiteral("50 tps"));
+        QCOMPARE(formatTokensPerSecond(96, 10000), QStringLiteral("9.6 tps"));
+    }
+
     // -- image generation tool loop -------------------------------------------------
 
     void generateImageRunsTheFullToolLoop()
