@@ -17,6 +17,9 @@
 static const char *kUserAgent =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36";
 
+// One page of the account-wide chat list at a time.
+static const int kChatPage = 100;
+
 ClaudeImporter::ClaudeImporter(ProjectController *projects, Store *store, SettingsController *settings,
                                QObject *parent)
     : QObject(parent)
@@ -167,29 +170,54 @@ bool ClaudeImporter::ensureSession(QString *error)
 
 void ClaudeImporter::finishImport()
 {
-    QString msg = QStringLiteral("%1 “%2” (%3 file%4, %5 chat%6).")
-                      .arg(m_importUpdated ? QStringLiteral("Updated") : QStringLiteral("Imported"),
-                           m_importName)
-                      .arg(m_importFiles)
-                      .arg(m_importFiles == 1 ? QString() : QStringLiteral("s"))
-                      .arg(m_importChats)
-                      .arg(m_importChats == 1 ? QString() : QStringLiteral("s"));
-    if (m_importOverCap)
+    QString msg;
+    if (m_importLoose)
     {
-        msg += QStringLiteral(" Over the preload budget for the selected model (%1 KB) — everything is stored, but not all "
-                              "of it is sent to the model.")
-                   .arg(m_projectsCtl ? m_projectsCtl->preloadBudgetBytes() / 1024 : 0);
+        const auto chats = [](int n)
+        {
+            return QStringLiteral("%1 chat%2").arg(n).arg(n == 1 ? QString() : QStringLiteral("s"));
+        };
+        if (m_importChats == 0)
+            msg = QStringLiteral("No chats without a project were imported.");
+        else if (m_importLooseUpdated == 0)
+            msg = QStringLiteral("Imported %1 without a project.").arg(chats(m_importChats));
+        else if (m_importLooseCreated == 0)
+            msg = QStringLiteral("Updated %1 without a project.").arg(chats(m_importLooseUpdated));
+        else
+            msg = QStringLiteral("Imported %1 and updated %2 without a project.")
+                      .arg(chats(m_importLooseCreated), chats(m_importLooseUpdated));
     }
+    else
+    {
+        msg = QStringLiteral("%1 “%2” (%3 file%4, %5 chat%6).")
+                  .arg(m_importUpdated ? QStringLiteral("Updated") : QStringLiteral("Imported"),
+                       m_importName)
+                  .arg(m_importFiles)
+                  .arg(m_importFiles == 1 ? QString() : QStringLiteral("s"))
+                  .arg(m_importChats)
+                  .arg(m_importChats == 1 ? QString() : QStringLiteral("s"));
+        if (m_importOverCap)
+        {
+            msg += QStringLiteral(" Over the preload budget for the selected model (%1 KB) — everything is stored, but not all "
+                                  "of it is sent to the model.")
+                       .arg(m_projectsCtl ? m_projectsCtl->preloadBudgetBytes() / 1024 : 0);
+        }
+    }
+    if (!m_importNote.isEmpty())
+        msg += m_importNote;
     setStatus(msg);
     setError({});
     m_chatQueue.clear();
     m_importLocalId.clear();
+    m_importLoose = false;
+    m_importNote.clear();
     setImportingId({});
 }
 
 void ClaudeImporter::importNextChat()
 {
-    if (m_chatQueue.isEmpty() || !m_store || m_importLocalId.isEmpty())
+    // A loose chat import has no local project id: the chats stay out of a project.
+    if (m_chatQueue.isEmpty() || !m_store || (!m_importLoose && m_importLocalId.isEmpty()))
     {
         finishImport();
         return;
@@ -208,9 +236,18 @@ void ClaudeImporter::importNextChat()
         if (err.isEmpty() && doc.isObject() && m_store)
         {
             // Safe to repeat: updates what came from Claude, keeps what was added here.
-            ClaudeChatMerge::merge(m_store, m_importLocalId, m_settings ? m_settings->currentModel() : QString(),
-                                   doc.object(), meta);
+            // The project id is empty for loose chats, which keeps them out of a project.
+            const ClaudeChatMerge::Outcome out =
+                ClaudeChatMerge::merge(m_store, m_importLocalId, m_settings ? m_settings->currentModel() : QString(),
+                                       doc.object(), meta);
             ++m_importChats;
+            if (m_importLoose)
+            {
+                if (out.created)
+                    ++m_importLooseCreated;
+                else
+                    ++m_importLooseUpdated;
+            }
         }
         importNextChat();
     });
@@ -310,5 +347,89 @@ void ClaudeImporter::importProject(const QString &uuid)
                 importNextChat();
             });
         });
+    });
+}
+
+void ClaudeImporter::importLooseChats()
+{
+    setError({});
+    setStatus(QStringLiteral("Importing…"));
+    QString err;
+    if (!ensureSession(&err))
+    {
+        setStatus({});
+        setError(err);
+        return;
+    }
+    setImportingId(looseImportId());
+    m_importLoose = true;
+    m_importLocalId.clear();
+    m_importChats = 0;
+    m_importChatTotal = 0;
+    m_importLooseCreated = 0;
+    m_importLooseUpdated = 0;
+    m_importNote.clear();
+    m_listOffset = 0;
+    m_chatQueue.clear();
+    loadLooseChatPage();
+}
+
+void ClaudeImporter::loadLooseChatPage()
+{
+    // The same private claude.ai API the project importer uses, but for the whole
+    // account, so the chats that are not in a project can be listed too. A page at
+    // a time: a long history is many requests, and the session is rate-limited if
+    // they are burst.
+    const QString path = QStringLiteral("/api/organizations/%1/chat_conversations?limit=%2&offset=%3")
+                             .arg(m_session.orgId)
+                             .arg(kChatPage)
+                             .arg(m_listOffset);
+    getJson(path, [this](const QJsonDocument &doc, const QString &err)
+    {
+        if (!err.isEmpty())
+        {
+            if (m_chatQueue.isEmpty())
+            {
+                m_importLoose = false;
+                setImportingId({});
+                setStatus({});
+                setError(err);
+            }
+            else
+            {
+                // Import what was listed before the failure, and say so afterwards.
+                m_importNote = QStringLiteral(" Some chats could not be listed: %1").arg(err);
+                m_importChatTotal = m_chatQueue.size();
+                importNextChat();
+            }
+            return;
+        }
+        QJsonArray arr = doc.isArray() ? doc.array() : doc.object().value(QStringLiteral("data")).toArray();
+        for (const QJsonValue &v : arr)
+        {
+            const QJsonObject c = v.toObject();
+            if (c.value(QStringLiteral("is_temporary")).toBool())
+                continue;
+            // Only the chats that are not in a project; the rest have their own import.
+            if (!c.value(QStringLiteral("project_uuid")).toString().isEmpty())
+                continue;
+            if (c.value(QStringLiteral("uuid")).toString().isEmpty())
+                continue;
+            m_chatQueue.append(c);
+        }
+        m_listOffset += arr.size();
+        if (arr.size() < kChatPage)
+        {
+            m_importChatTotal = m_chatQueue.size();
+            if (m_chatQueue.isEmpty())
+            {
+                finishImport();
+                return;
+            }
+            importNextChat();
+            return;
+        }
+        setStatus(QStringLiteral("Listing chats without a project… %1 found so far.").arg(m_chatQueue.size()));
+        loadLooseChatPage();
     });
 }

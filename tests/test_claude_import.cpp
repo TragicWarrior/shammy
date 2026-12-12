@@ -129,6 +129,54 @@ private slots:
         QCOMPARE(contents(QStringLiteral("c1")), (QStringList{"where to?", "Lisbon"}));
     }
 
+    void aChatWithoutAProjectStaysWithoutOne()
+    {
+        // The chats that are not in a project are imported with an empty project id.
+        const auto out = ClaudeChatMerge::merge(
+            store.get(), {}, QStringLiteral("model-a"),
+            chat(QStringLiteral("c1"), QStringLiteral("Trip plan"),
+                 {msg(QStringLiteral("m1"), QStringLiteral("human"), QStringLiteral("where to?"), kT1),
+                  msg(QStringLiteral("m2"), QStringLiteral("assistant"), QStringLiteral("Lisbon"), kT2)}));
+        QVERIFY(out.created);
+        QCOMPARE(out.conversationId, QStringLiteral("c1"));
+        const Conversation c = store->conversation(QStringLiteral("c1"));
+        QVERIFY(c.projectId.isEmpty());
+        QCOMPARE(c.title, QStringLiteral("Trip plan"));
+        QCOMPARE(c.model, QStringLiteral("model-a"));
+        QCOMPARE(contents(QStringLiteral("c1")), (QStringList{"where to?", "Lisbon"}));
+    }
+
+    void importingAChatWithoutAProjectAgainUpdatesIt()
+    {
+        ClaudeChatMerge::merge(store.get(), {}, QStringLiteral("model-a"),
+                               chat(QStringLiteral("c1"), QStringLiteral("Trip plan"),
+                                    {msg(QStringLiteral("m1"), QStringLiteral("human"), QStringLiteral("where to?"), kT1),
+                                     msg(QStringLiteral("m2"), QStringLiteral("assistant"), QStringLiteral("Lisbon"), kT2)}));
+        // Carry the chat on locally, and make it the user's own.
+        local(QStringLiteral("c1"), QStringLiteral("user"), QStringLiteral("mine"), nowMs());
+        Conversation c = store->conversation(QStringLiteral("c1"));
+        c.title = QStringLiteral("Portugal");
+        c.model = QStringLiteral("qwen-local");
+        c.pinned = false;
+        store->upsertConversation(c);
+
+        // Claude's copy has moved on too: one reply reworded, one message more.
+        const auto out = ClaudeChatMerge::merge(store.get(), {}, QStringLiteral("model-b"),
+                                                chat(QStringLiteral("c1"), QStringLiteral("Trip plan (renamed in Claude)"),
+                                                     {msg(QStringLiteral("m1"), QStringLiteral("human"), QStringLiteral("where to?"), kT1),
+                                                      msg(QStringLiteral("m2"), QStringLiteral("assistant"), QStringLiteral("Lisbon, in May"), kT2),
+                                                      msg(QStringLiteral("m3"), QStringLiteral("human"), QStringLiteral("how long?"), kT3)}));
+        QVERIFY(!out.created);
+        QCOMPARE(out.conversationId, QStringLiteral("c1"));
+        QCOMPARE(contents(QStringLiteral("c1")),
+                 (QStringList{"where to?", "Lisbon, in May", "how long?", "mine"}));
+        c = store->conversation(QStringLiteral("c1"));
+        QVERIFY(c.projectId.isEmpty()); // still out of every project
+        QCOMPARE(c.title, QStringLiteral("Portugal"));
+        QCOMPARE(c.model, QStringLiteral("qwen-local"));
+        QVERIFY(!c.pinned);
+    }
+
     void importingAgainKeepsWhatWasAddedHere()
     {
         const QJsonArray first{msg(QStringLiteral("m1"), QStringLiteral("human"), QStringLiteral("where to?"), kT1),

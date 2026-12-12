@@ -20,6 +20,7 @@ class ClaudeImporter : public QObject
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
     Q_PROPERTY(QString importingId READ importingId NOTIFY importingIdChanged)
+    Q_PROPERTY(QString looseImportId READ looseImportId CONSTANT)
 public:
     explicit ClaudeImporter(ProjectController *projects, Store *store, SettingsController *settings,
                             QObject *parent = nullptr);
@@ -29,9 +30,12 @@ public:
     QString error() const { return m_error; }
     QString status() const { return m_status; }
     QString importingId() const { return m_importingId; }
+    // The importingId while the chats that are not in a project are being imported.
+    QString looseImportId() const { return QStringLiteral("__loose__"); }
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void importProject(const QString &uuid);
+    Q_INVOKABLE void importLooseChats();
 
 signals:
     void projectsChanged();
@@ -53,6 +57,7 @@ private:
     void setStatus(const QString &s);
     void setImportingId(const QString &id);
     void getJson(const QString &path, const std::function<void(QJsonDocument, QString)> &done);
+    void loadLooseChatPage();
     void importNextChat();
     void finishImport();
 
@@ -74,5 +79,10 @@ private:
     int m_importChatTotal = 0;
     bool m_importOverCap = false;
     bool m_importUpdated = false;
+    bool m_importLoose = false;
+    int m_importLooseCreated = 0;
+    int m_importLooseUpdated = 0;
+    int m_listOffset = 0;
+    QString m_importNote;
     QList<QJsonObject> m_chatQueue;
 };

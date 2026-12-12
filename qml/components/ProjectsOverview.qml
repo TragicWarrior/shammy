@@ -280,6 +280,26 @@ Item {
                 wrapMode: Text.Wrap
                 font.pixelSize: 12
             }
+            Rectangle {
+                Layout.fillWidth: true
+                height: 34
+                radius: 8
+                color: Theme.text
+                opacity: claudeImport.busy && claudeImport.importingId !== claudeImport.looseImportId ? 0.45 : 1
+                Text {
+                    anchors.centerIn: parent
+                    text: claudeImport.importingId === claudeImport.looseImportId ? "Importing" : "Import chats not in a project"
+                    color: Theme.bg
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    enabled: !claudeImport.busy
+                    onClicked: claudeImport.importLooseChats()
+                }
+            }
             ListView {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
