@@ -1,3 +1,4 @@
+#include "artifacts/CodeHighlighter.h"
 #include "controllers/ChatController.h"
 #include "controllers/ChatListWheel.h"
 #include "controllers/McpController.h"
@@ -133,6 +134,8 @@ int main(int argc, char *argv[])
 
     // ChatView imports this to speed up wheel and touchpad scrolling.
     ChatListWheel::registerType();
+    // CodeBlock colours its text with this QML type.
+    CodeHighlighter::registerType();
 
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty(QStringLiteral("chat"), &chat);

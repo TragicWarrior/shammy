@@ -1,3 +1,4 @@
+#include <QColor>
 #include <QDir>
 #include <QFile>
 #include <QImage>
@@ -6,11 +7,17 @@
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickItem>
+#include <QQuickTextDocument>
 #include <QQuickWindow>
+#include <QTextBlock>
+#include <QTextDocument>
+#include <QTextLayout>
 #include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QUrl>
 #include <QtTest>
+
+#include "artifacts/CodeHighlighter.h"
 
 #include <memory>
 
@@ -593,6 +600,9 @@ private slots:
         chat.setImageActivity(QStringLiteral("Drawing... 40% (sampling), about 20 s left"));
         chat.setImageActivityJobId(QStringLiteral("job-a"));
 
+        // Same registration main() does before loading MessageBubble, whose
+        // CodeBlock imports Shammy.Highlight.
+        CodeHighlighter::registerType();
         QQmlEngine engine;
         engine.addImportPath(dir.path());
         engine.rootContext()->setContextProperty(QStringLiteral("chat"), &chat);
@@ -676,6 +686,7 @@ private slots:
         // Only MessageBubble.qml. Font notices on macOS CI must not fail this.
         QTest::failOnWarning(QRegularExpression(QStringLiteral("MessageBubble\\.qml")));
 
+        CodeHighlighter::registerType();
         QQmlEngine engine;
         engine.addImportPath(dir.path());
         engine.rootContext()->setContextProperty(QStringLiteral("chat"), &chat);
@@ -735,6 +746,46 @@ private slots:
         QCOMPARE(loaderHeights(plain, QStringLiteral("selectable")).size(), 1);
         QCOMPARE(loaderHeights(markdown, QStringLiteral("table")).size(), 1);
         QCOMPARE(loaderHeights(code, QStringLiteral("code")).size(), 1);
+        // The text area exposes a QQuickTextDocument. The highlighter has to
+        // unwrap it, or a labeled block stays one colour.
+        QObject *loadedCode = nullptr;
+        QList<QQuickItem *> items;
+        collectItems(code, &items);
+        for (QQuickItem *item : items)
+        {
+            const QString cls = QString::fromLatin1(item->metaObject()->className());
+            if (!cls.contains(QLatin1String("Loader")))
+                continue;
+            QObject *loaded = item->property("item").value<QObject *>();
+            if (loadedKind(loaded) == QLatin1String("code"))
+                loadedCode = loaded;
+        }
+        QVERIFY(loadedCode);
+        QList<QQuickItem *> parts;
+        collectItems(qobject_cast<QQuickItem *>(loadedCode), &parts);
+        QTextDocument *codeDoc = nullptr;
+        for (QQuickItem *part : parts)
+        {
+            const QVariant wrapped = part->property("textDocument");
+            if (wrapped.metaType() != QMetaType::fromType<QQuickTextDocument *>())
+                continue;
+            auto *quick = *static_cast<QQuickTextDocument *const *>(wrapped.constData());
+            if (quick && quick->textDocument()
+                && quick->textDocument()->toPlainText().startsWith(QStringLiteral("int v")))
+                codeDoc = quick->textDocument();
+        }
+        QVERIFY(codeDoc);
+        QTextLayout *layout = codeDoc->findBlock(0).layout();
+        QVERIFY(layout);
+        const auto ranges = layout->formats();
+        bool keywordPainted = false;
+        for (const QTextLayout::FormatRange &range : ranges)
+        {
+            if (range.start == 0
+                && range.format.foreground().color() == QColor(QStringLiteral("#82aaff")))
+                keywordPainted = true;
+        }
+        QVERIFY(keywordPainted);
         QCOMPARE(loaderHeights(artifact, QStringLiteral("artifact")).size(), 1);
         QCOMPARE(loaderHeights(stored, QStringLiteral("artifact")).size(), 1);
         QCOMPARE(loaderHeights(textComp, QStringLiteral("text")).size(), 1);

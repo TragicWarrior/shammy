@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(shammy VERSION 0.17.0 LANGUAGES CXX)
+project(shammy VERSION 0.17.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -7,8 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(WITH_WEBENGINE "HTML/SVG artifact preview via Qt WebEngine" ON)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS
-    Core Gui Quick QuickControls2 Network Sql Svg)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Quick QuickControls2 Network Sql Svg Qml)
 find_package(Qt6 6.4 QUIET COMPONENTS Test)
 
 set(HAVE_WEBENGINE OFF)
@@ -38,6 +37,8 @@ set(CORE_SOURCES
     src/persist/Store.h
     src/artifacts/ContentSplitter.cpp
     src/artifacts/ContentSplitter.h
+    src/artifacts/CodeHighlighter.cpp
+    src/artifacts/CodeHighlighter.h
     src/artifacts/ArtifactExtractor.cpp
     src/artifacts/ArtifactExtractor.h
     src/artifacts/ArtifactMarkup.h
@@ -83,7 +84,8 @@ set(CORE_SOURCES
 
 add_library(shammy_core STATIC ${CORE_SOURCES})
 target_include_directories(shammy_core PUBLIC ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(shammy_core PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Sql)
+target_link_libraries(shammy_core PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Sql Qt6::Qml)
+target_link_libraries(shammy_core PRIVATE Qt6::Quick)
 target_compile_definitions(shammy_core PUBLIC SHAMMY_VERSION="${PROJECT_VERSION}")
 set_target_properties(shammy_core PROPERTIES AUTOMOC ON)
 

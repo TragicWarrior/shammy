@@ -1,3 +1,4 @@
+#include "artifacts/CodeHighlighter.h"
 #include "controllers/ChatListWheel.h"
 
 #include <QDateTime>
@@ -517,6 +518,7 @@ void TestChatScroll::initTestCase()
     QVERIFY(prepareModule(module));
     // Same registration main() does before loading ChatView.
     ChatListWheel::registerType();
+    CodeHighlighter::registerType();
     m_engine = std::make_unique<QQmlEngine>();
     m_engine->addImportPath(m_dir.path());
     m_engine->rootContext()->setContextProperty(QStringLiteral("chat"), &m_chat);

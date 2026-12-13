@@ -1,3 +1,11 @@
+shammy (0.17.1-1) unstable; urgency=medium
+
+  * Fenced code blocks are coloured: comments, strings, numbers, and
+    keywords. Bash also colours the command at the start of a line.
+    Copy still takes the plain text.
+
+ -- Bryan Christ <bryan.christ@gmail.com>  Sun, 13 Dec 2026 09:36:40 -0600
+
 shammy (0.17.0-1) unstable; urgency=medium
 
   * Claude import can bring in chats that are not in a project. They stay
