@@ -14,9 +14,10 @@ class CodeHighlightEngine;
 class CodeHighlighter : public QObject
 {
     Q_OBJECT
-    // The text area's document, set once from QML. The highlighter works on
-    // it while a reply streams; it never replaces the document.
-    Q_PROPERTY(QTextDocument *document READ document WRITE setDocument)
+    // The text area hands over a QQuickTextDocument, not the QTextDocument
+    // the highlighter paints. QML cannot see textDocument(), so this
+    // property takes the wrapper and unwraps it.
+    Q_PROPERTY(QObject *document READ documentObject WRITE setDocumentObject)
     Q_PROPERTY(QString language READ language WRITE setLanguage NOTIFY languageChanged)
     Q_PROPERTY(QColor commentColor READ commentColor WRITE setCommentColor)
     Q_PROPERTY(QColor stringColor READ stringColor WRITE setStringColor)
@@ -28,6 +29,9 @@ public:
 
     // Makes the type usable from QML as Shammy.Highlight.CodeHighlighter.
     static void registerType();
+
+    QObject *documentObject() const { return m_documentObject; }
+    void setDocumentObject(QObject *object);
 
     QTextDocument *document() const { return m_document; }
     void setDocument(QTextDocument *doc);
@@ -48,6 +52,7 @@ signals:
     void languageChanged();
 
 private:
+    QObject *m_documentObject = nullptr;
     QTextDocument *m_document = nullptr;
     CodeHighlightEngine *m_engine = nullptr;
     QString m_language;

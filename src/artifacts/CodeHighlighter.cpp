@@ -1,6 +1,7 @@
 #include "artifacts/CodeHighlighter.h"
 
 #include <QRegularExpression>
+#include <QtQuick/QQuickTextDocument>
 #include <QSet>
 #include <QStringList>
 #include <QSyntaxHighlighter>
@@ -179,6 +180,10 @@ const QString kNumber = QStringLiteral("\\b\\d[\\d_]*(?:\\.[\\d_]+)?(?:[eE][+-]?
 const QString kStrings = QStringLiteral("\"(?:[^\"\\\\\\n]|\\\\.)*\"|'(?:[^'\\\\\\n]|\\\\.)*'");
 const QString kStringsBacktick =
     QStringLiteral("\"(?:[^\"\\\\\\n]|\\\\.)*\"|'(?:[^'\\\\\\n]|\\\\.)*'|`(?:[^`\\\\]|\\\\.)*`");
+// The first word of a shell command. Keywords alone leave a block of
+// commands looking plain, which is most of the bash in imported chats.
+const QString kShellCommand =
+    QStringLiteral("(?:^|[\\n;&|({])[ \\t]*\\K[A-Za-z_][\\w.+-]*");
 
 } // namespace
 
@@ -252,7 +257,8 @@ protected:
                 setFormat(s, e - s, m_stringFmt);
             else if (m.capturedStart(QStringLiteral("num")) >= 0)
                 setFormat(s, e - s, m_numberFmt);
-            else if (m.capturedStart(QStringLiteral("kw")) >= 0)
+            else if (m.capturedStart(QStringLiteral("kw")) >= 0
+                     || m.capturedStart(QStringLiteral("cmd")) >= 0)
                 setFormat(s, e - s, m_keywordFmt);
             start = e;
         }
@@ -279,6 +285,7 @@ private:
         QString lineComment;
         QString strings = kStrings;
         QString keywords;
+        QString command;
         switch (m_family)
         {
         case Python:
@@ -292,6 +299,7 @@ private:
             lineComment = QStringLiteral("#[^\\n]*");
             strings = kStringsBacktick;
             keywords = keywordPattern(shellKeywords());
+            command = kShellCommand;
             break;
         case Sql:
             blockOpen = QStringLiteral("/\\*");
@@ -327,6 +335,8 @@ private:
         pattern += QStringLiteral("(?<str>%1)|(?<num>%2)").arg(strings, kNumber);
         if (!keywords.isEmpty())
             pattern += QStringLiteral("|(?<kw>%1)").arg(keywords);
+        if (!command.isEmpty())
+            pattern += QStringLiteral("|(?<cmd>%1)").arg(command);
         m_master = QRegularExpression(pattern);
         if (!blockOpen.isEmpty())
             m_blockClose = QRegularExpression(blockClose);
@@ -355,6 +365,8 @@ CodeHighlighter::CodeHighlighter(QObject *parent)
 
 CodeHighlighter::~CodeHighlighter()
 {
+    // The engine is a child of the document, so the document may already
+    // have deleted it. destroyed() clears the pointer in that case.
     delete m_engine;
 }
 
@@ -367,19 +379,54 @@ void CodeHighlighter::registerType()
     Q_UNUSED(done);
 }
 
+void CodeHighlighter::setDocumentObject(QObject *object)
+{
+    if (m_documentObject == object)
+        return;
+    if (m_documentObject)
+        disconnect(m_documentObject, nullptr, this, nullptr);
+    m_documentObject = object;
+    if (!object)
+    {
+        setDocument(nullptr);
+        return;
+    }
+    if (auto *quick = qobject_cast<QQuickTextDocument *>(object))
+    {
+        connect(quick, &QQuickTextDocument::textDocumentChanged, this, [this, quick]() {
+            if (m_documentObject == quick)
+                setDocument(quick->textDocument());
+        });
+        setDocument(quick->textDocument());
+        return;
+    }
+    setDocument(qobject_cast<QTextDocument *>(object));
+}
+
 void CodeHighlighter::setDocument(QTextDocument *doc)
 {
     if (m_document == doc)
         return;
-    delete m_engine;
-    m_engine = nullptr;
-    m_document = doc;
     if (m_document)
-    {
-        m_engine = new CodeHighlightEngine(m_document);
-        m_engine->setColors(m_commentColor, m_stringColor, m_keywordColor, m_numberColor);
-        m_engine->setLanguage(m_language);
-    }
+        disconnect(m_document, nullptr, this, nullptr);
+    QObject *previous = m_engine;
+    m_engine = nullptr;
+    delete previous;
+    m_document = doc;
+    if (!m_document)
+        return;
+    m_engine = new CodeHighlightEngine(m_document);
+    // The document owns the engine. When it goes first, forget the pointer
+    // instead of deleting it again from this wrapper.
+    connect(m_engine, &QObject::destroyed, this, [this]() {
+        m_engine = nullptr;
+    });
+    connect(m_document, &QObject::destroyed, this, [this]() {
+        m_document = nullptr;
+        m_engine = nullptr;
+    });
+    m_engine->setColors(m_commentColor, m_stringColor, m_keywordColor, m_numberColor);
+    m_engine->setLanguage(m_language);
 }
 
 void CodeHighlighter::setLanguage(const QString &language)

@@ -85,6 +85,7 @@ set(CORE_SOURCES
 add_library(shammy_core STATIC ${CORE_SOURCES})
 target_include_directories(shammy_core PUBLIC ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(shammy_core PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Sql Qt6::Qml)
+target_link_libraries(shammy_core PRIVATE Qt6::Quick)
 target_compile_definitions(shammy_core PUBLIC SHAMMY_VERSION="${PROJECT_VERSION}")
 set_target_properties(shammy_core PROPERTIES AUTOMOC ON)
 

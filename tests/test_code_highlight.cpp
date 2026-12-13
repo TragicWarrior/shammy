@@ -102,6 +102,22 @@ private slots:
         QCOMPARE(colorAt(doc, 0), QColor(Qt::blue)); // for
         QCOMPARE(colorAt(doc, 25), QColor(Qt::green)); // "$f"
         QCOMPARE(colorAt(doc, 34), QColor(Qt::red)); // # each file
+        // A command that is not a keyword still gets a colour.
+        const int echoAt = doc.toPlainText().indexOf(QStringLiteral("echo"));
+        QCOMPARE(colorAt(doc, echoAt), QColor(Qt::blue));
+    }
+
+    void aJsonBlockColoursStringsNumbersAndLiterals()
+    {
+        QTextDocument doc;
+        doc.setPlainText(QStringLiteral("{\n  \"ok\": true,\n  \"n\": 3\n}"));
+        const auto h = highlight(&doc, QStringLiteral("json"));
+        const QString text = doc.toPlainText();
+
+        QCOMPARE(colorAt(doc, text.indexOf(QLatin1Char('"'))), QColor(Qt::green));
+        QCOMPARE(colorAt(doc, text.indexOf(QStringLiteral("true"))), QColor(Qt::blue));
+        QCOMPARE(colorAt(doc, text.indexOf(QLatin1Char('3'))), QColor(Qt::darkYellow));
+        QCOMPARE(doc.toPlainText(), text);
     }
 
     void anUnknownLanguageIsLeftPlain()
