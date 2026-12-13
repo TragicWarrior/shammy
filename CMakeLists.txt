@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(shammy VERSION 0.16.1 LANGUAGES CXX)
+project(shammy VERSION 0.17.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -68,6 +68,8 @@ set(CORE_SOURCES
     src/models/ModelPicker.cpp
     src/import/ClaudeChatMerge.cpp
     src/import/ClaudeChatMerge.h
+    src/import/ClaudeDryRun.cpp
+    src/import/ClaudeDryRun.h
     src/skills/Skills.cpp
     src/skills/Skills.h
     src/shell/ShellCommand.cpp
