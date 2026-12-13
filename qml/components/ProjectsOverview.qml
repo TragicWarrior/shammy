@@ -243,6 +243,46 @@ Item {
         width: 460
         height: 480
         padding: 20
+        // "select" lists the rows to import, "preview" is the dry run at work,
+        // "summary" shows what the dry run counted, "importing" is the import.
+        property string view: "select"
+        property var pickedList: []
+        property bool loosePicked: false
+        property bool anyPicked: importDlg.loosePicked ? true : importDlg.pickedList.length > 0
+        readonly property var spinFrames: ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+
+        function toggleProject(uuid) {
+            const list = importDlg.pickedList.slice()
+            const at = list.indexOf(uuid)
+            if (at >= 0)
+                list.splice(at, 1)
+            else
+                list.push(uuid)
+            importDlg.pickedList = list
+        }
+        function reset() {
+            importDlg.view = "select"
+            importDlg.pickedList = []
+            importDlg.loosePicked = false
+        }
+
+        onOpened: importDlg.reset()
+        onClosed: importDlg.reset()
+
+        // The dry run and the import both end with busy going false; land back
+        // on the checkboxes, or on the summary when one came of the dry run.
+        Connections {
+            target: claudeImport
+            function onBusyChanged() {
+                if (claudeImport.busy)
+                    return
+                if (importDlg.view === "preview")
+                    importDlg.view = claudeImport.summary.length > 0 ? "summary" : "select"
+                else if (importDlg.view === "importing")
+                    importDlg.view = "select"
+            }
+        }
+
         background: Rectangle {
             color: Theme.bg
             radius: 16
@@ -272,55 +312,78 @@ Item {
                 wrapMode: Text.Wrap
                 font.pixelSize: 12
             }
-            Text {
+            // One spinner for the whole dry run and for the whole import: busy
+            // is held across every request of the operation, spinner included.
+            RowLayout {
                 Layout.fillWidth: true
-                visible: claudeImport.status.length > 0
-                text: claudeImport.status
-                color: Theme.muted
-                wrapMode: Text.Wrap
-                font.pixelSize: 12
-            }
-            Rectangle {
-                Layout.fillWidth: true
-                height: 34
-                radius: 8
-                color: Theme.text
-                opacity: claudeImport.busy && claudeImport.importingId !== claudeImport.looseImportId ? 0.45 : 1
+                spacing: 8
+                visible: claudeImport.status.length + claudeImport.importingId.length > 0
                 Text {
-                    anchors.centerIn: parent
-                    text: claudeImport.importingId === claudeImport.looseImportId ? "Importing" : "Import chats not in a project"
-                    color: Theme.bg
-                    font.pixelSize: 12
-                    font.weight: Font.DemiBold
+                    visible: claudeImport.importingId.length > 0
+                    text: importDlg.spinFrames[frame]
+                    color: Theme.text
+                    font.pixelSize: 14
+                    font.family: Theme.mono
+                    property int frame: 0
+                    Timer {
+                        interval: 80
+                        running: parent.visible
+                        repeat: true
+                        onTriggered: parent.frame = (parent.frame + 1) % 10
+                    }
                 }
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    enabled: !claudeImport.busy
-                    onClicked: claudeImport.importLooseChats()
+                Text {
+                    Layout.fillWidth: true
+                    text: claudeImport.status
+                    color: Theme.muted
+                    wrapMode: Text.Wrap
+                    font.pixelSize: 12
                 }
             }
+
+            // -- the rows to import ------------------------------------------
             ListView {
+                visible: importDlg.view === "select"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
-                model: claudeImport.projects
                 spacing: 6
+                model: claudeImport.projects
                 delegate: Rectangle {
                     required property var modelData
                     width: ListView.view.width
-                    height: Math.max(56, importCol.height + 16)
+                    height: Math.max(52, importCol.height + 16)
                     radius: 10
                     color: Theme.panel
                     border.color: Theme.border
+                    Rectangle {
+                        id: pickMark
+                        width: 18
+                        height: 18
+                        radius: 4
+                        anchors.left: parent.left
+                        anchors.leftMargin: 12
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: Theme.bg
+                        border.color: importDlg.pickedList.indexOf(modelData.uuid) === -1 ? Theme.border : Theme.text
+                        border.width: 1
+                        Text {
+                            anchors.centerIn: parent
+                            visible: importDlg.pickedList.indexOf(modelData.uuid) !== -1
+                            text: "✓"
+                            color: Theme.text
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                        }
+                    }
                     Column {
                         id: importCol
-                        anchors.left: parent.left
-                        anchors.right: importTrail.left
+                        anchors.left: pickMark.right
+                        anchors.leftMargin: 10
+                        anchors.right: parent.right
+                        anchors.rightMargin: 12
                         anchors.verticalCenter: parent.verticalCenter
-                        anchors.leftMargin: 12
-                        anchors.rightMargin: 8
-                        spacing: 4
+                        spacing: 2
                         Text {
                             width: parent.width
                             text: modelData.name
@@ -340,71 +403,140 @@ Item {
                             elide: Text.ElideRight
                         }
                     }
-                    Row {
-                        id: importTrail
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        anchors.rightMargin: 10
-                        spacing: 8
-                        Text {
-                            visible: claudeImport.importingId === modelData.uuid
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"][importSpin]
-                            color: Theme.text
-                            font.pixelSize: 14
-                            font.family: Theme.mono
-                            property int importSpin: 0
-                            Timer {
-                                interval: 80
-                                running: parent.visible
-                                repeat: true
-                                onTriggered: parent.importSpin = (parent.importSpin + 1) % 10
-                            }
-                        }
-                        Rectangle {
-                            id: importBtn
-                            width: importBtnLab.implicitWidth + 16
-                            height: 28
-                            radius: 8
-                            color: Theme.text
-                            opacity: claudeImport.busy && claudeImport.importingId !== modelData.uuid ? 0.45 : 1
-                            Text {
-                                id: importBtnLab
-                                anchors.centerIn: parent
-                                text: claudeImport.importingId === modelData.uuid ? "Importing" : "Import"
-                                color: Theme.bg
-                                font.pixelSize: 12
-                                font.weight: Font.DemiBold
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                enabled: !claudeImport.busy
-                                onClicked: claudeImport.importProject(modelData.uuid)
-                            }
-                        }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: importDlg.toggleProject(modelData.uuid)
                     }
                 }
             }
             Text {
-                visible: !claudeImport.busy && claudeImport.projects.length === 0 && claudeImport.error.length === 0
+                visible: importDlg.view === "select" && !claudeImport.busy
+                    && claudeImport.projects.length === 0 && claudeImport.error.length === 0
                 text: "No projects listed yet."
                 color: Theme.muted
                 font.pixelSize: 13
             }
-            Row {
+            Rectangle {
+                visible: importDlg.view === "select"
+                Layout.fillWidth: true
+                height: 44
+                radius: 10
+                color: Theme.panel
+                border.color: Theme.border
+                Rectangle {
+                    id: looseMark
+                    width: 18
+                    height: 18
+                    radius: 4
+                    anchors.left: parent.left
+                    anchors.leftMargin: 12
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: Theme.bg
+                    border.color: importDlg.loosePicked ? Theme.text : Theme.border
+                    border.width: 1
+                    Text {
+                        anchors.centerIn: parent
+                        visible: importDlg.loosePicked
+                        text: "✓"
+                        color: Theme.text
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                    }
+                }
+                Text {
+                    anchors.left: looseMark.right
+                    anchors.leftMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Chats not in a project"
+                    color: Theme.text
+                    font.pixelSize: 14
+                    font.weight: Font.DemiBold
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: importDlg.loosePicked = !importDlg.loosePicked
+                }
+            }
+
+            // -- what the dry run counted -------------------------------------
+            Flickable {
+                visible: importDlg.view === "summary"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                contentWidth: width
+                contentHeight: summaryText.height
+                Text {
+                    id: summaryText
+                    width: parent.width
+                    text: claudeImport.summary
+                    color: Theme.text
+                    wrapMode: Text.Wrap
+                    font.pixelSize: 13
+                }
+            }
+
+            RowLayout {
                 Layout.alignment: Qt.AlignRight
+                spacing: 8
+                visible: importDlg.view === "select" ? true : importDlg.view === "summary"
                 Rectangle {
                     width: 88
                     height: 34
                     radius: 8
                     border.color: Theme.border
                     color: "transparent"
-                    Text { anchors.centerIn: parent; text: "Close"; color: Theme.text; font.pixelSize: 13 }
+                    Text {
+                        anchors.centerIn: parent
+                        text: importDlg.view === "select" ? "Cancel" : "Back"
+                        color: Theme.text
+                        font.pixelSize: 13
+                    }
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: importDlg.close()
+                        // Cancel closes and writes nothing; Back returns to the
+                        // checkboxes and writes nothing.
+                        onClicked: {
+                            if (importDlg.view === "select")
+                                importDlg.close()
+                            else
+                                importDlg.view = "select"
+                        }
+                    }
+                }
+                Rectangle {
+                    width: 88
+                    height: 34
+                    radius: 8
+                    color: Theme.text
+                    opacity: importDlg.view === "select" ? (importDlg.anyPicked && !claudeImport.busy ? 1 : 0.45) : 1
+                    Text {
+                        anchors.centerIn: parent
+                        text: importDlg.view === "select" ? "Okay" : "Confirm"
+                        color: Theme.bg
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        // Okay only dry-runs the checked rows; the import runs
+                        // after the summary is confirmed.
+                        enabled: importDlg.view === "select" ? (importDlg.anyPicked && !claudeImport.busy) : true
+                        onClicked: {
+                            if (importDlg.view === "select") {
+                                claudeImport.preview(importDlg.pickedList, importDlg.loosePicked)
+                                if (claudeImport.busy)
+                                    importDlg.view = "preview"
+                            } else {
+                                claudeImport.confirmImport()
+                                if (claudeImport.busy)
+                                    importDlg.view = "importing"
+                            }
+                        }
                     }
                 }
             }

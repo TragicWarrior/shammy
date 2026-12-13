@@ -68,6 +68,8 @@ set(CORE_SOURCES
     src/models/ModelPicker.cpp
     src/import/ClaudeChatMerge.cpp
     src/import/ClaudeChatMerge.h
+    src/import/ClaudeDryRun.cpp
+    src/import/ClaudeDryRun.h
     src/skills/Skills.cpp
     src/skills/Skills.h
     src/shell/ShellCommand.cpp

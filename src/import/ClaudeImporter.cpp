@@ -1,6 +1,7 @@
 #include "import/ClaudeImporter.h"
 #include "import/ClaudeChatMerge.h"
 #include "import/ClaudeCookies.h"
+#include "import/ClaudeDryRun.h"
 #include "controllers/ProjectController.h"
 #include "controllers/SettingsController.h"
 #include "persist/Store.h"
@@ -37,6 +38,23 @@ void ClaudeImporter::setBusy(bool v)
     emit busyChanged();
 }
 
+void ClaudeImporter::holdBusy()
+{
+    ++m_holdBusy;
+    setBusy(true);
+}
+
+void ClaudeImporter::releaseBusy()
+{
+    if (m_holdBusy > 0)
+        --m_holdBusy;
+    // The reply that ends the operation has not been counted out yet when this
+    // runs inside its callback; the last --m_pending in getJson then clears
+    // busy. With nothing in flight, clear it here.
+    if (m_holdBusy == 0 && m_pending <= 0)
+        setBusy(false);
+}
+
 void ClaudeImporter::setError(const QString &s)
 {
     if (m_error == s)
@@ -59,6 +77,14 @@ void ClaudeImporter::setImportingId(const QString &id)
         return;
     m_importingId = id;
     emit importingIdChanged();
+}
+
+void ClaudeImporter::setSummary(const QString &s)
+{
+    if (m_summary == s)
+        return;
+    m_summary = s;
+    emit summaryChanged();
 }
 
 void ClaudeImporter::getJson(const QString &path, const std::function<void(QJsonDocument, QString)> &done)
@@ -99,7 +125,9 @@ void ClaudeImporter::getJson(const QString &path, const std::function<void(QJson
         }
         done(doc, err);
         --m_pending;
-        if (m_pending <= 0)
+        // Busy stays while a multi-request operation holds it, even in the gap
+        // before the next request starts.
+        if (m_pending <= 0 && m_holdBusy == 0)
         {
             m_pending = 0;
             setBusy(false);
@@ -211,7 +239,8 @@ void ClaudeImporter::finishImport()
     m_importLocalId.clear();
     m_importLoose = false;
     m_importNote.clear();
-    setImportingId({});
+    // The next checked row, or the end of the run.
+    importNextRow();
 }
 
 void ClaudeImporter::importNextChat()
@@ -255,17 +284,10 @@ void ClaudeImporter::importNextChat()
 
 void ClaudeImporter::importProject(const QString &uuid)
 {
+    // One row of a confirmed run; the driver keeps the session and busy state.
     if (uuid.isEmpty() || !m_projectsCtl)
-        return;
-    setError({});
-    setImportingId(uuid);
-    setStatus(QStringLiteral("Importing…"));
-    QString err;
-    if (!ensureSession(&err))
     {
-        setImportingId({});
-        setStatus({});
-        setError(err);
+        importNextRow();
         return;
     }
     const QString detail = QStringLiteral("/api/organizations/%1/projects/%2").arg(m_session.orgId, uuid);
@@ -273,9 +295,7 @@ void ClaudeImporter::importProject(const QString &uuid)
     {
         if (!err.isEmpty() || !doc.isObject())
         {
-            setImportingId({});
-            setStatus({});
-            setError(err.isEmpty() ? QStringLiteral("Could not load that Claude project.") : err);
+            failRun(err.isEmpty() ? QStringLiteral("Could not load that Claude project.") : err);
             return;
         }
         const QJsonObject o = doc.object();
@@ -287,9 +307,7 @@ void ClaudeImporter::importProject(const QString &uuid)
         {
             if (!err.isEmpty())
             {
-                setImportingId({});
-                setStatus({});
-                setError(err);
+                failRun(err);
                 return;
             }
             QJsonArray files = doc.isArray() ? doc.array() : doc.object().value(QStringLiteral("data")).toArray();
@@ -323,9 +341,11 @@ void ClaudeImporter::importProject(const QString &uuid)
             {
                 if (!err.isEmpty())
                 {
-                    finishImport();
+                    // Say so in the finished message, but only when no chat
+                    // was imported; the run carries on with the next row.
                     if (m_importChats == 0)
-                        setStatus(status() + QStringLiteral(" Chats could not be loaded: %1").arg(err));
+                        m_importNote = QStringLiteral(" Chats could not be loaded: %1").arg(err);
+                    finishImport();
                     return;
                 }
                 QJsonArray arr = doc.isArray() ? doc.array() : doc.object().value(QStringLiteral("data")).toArray();
@@ -350,18 +370,10 @@ void ClaudeImporter::importProject(const QString &uuid)
     });
 }
 
-void ClaudeImporter::importLooseChats()
+void ClaudeImporter::startLooseImport()
 {
-    setError({});
-    setStatus(QStringLiteral("Importing…"));
-    QString err;
-    if (!ensureSession(&err))
-    {
-        setStatus({});
-        setError(err);
-        return;
-    }
-    setImportingId(looseImportId());
+    // The loose phase of a confirmed run; the driver keeps the session and the
+    // busy state.
     m_importLoose = true;
     m_importLocalId.clear();
     m_importChats = 0;
@@ -390,10 +402,7 @@ void ClaudeImporter::loadLooseChatPage()
         {
             if (m_chatQueue.isEmpty())
             {
-                m_importLoose = false;
-                setImportingId({});
-                setStatus({});
-                setError(err);
+                failRun(err);
             }
             else
             {
@@ -432,4 +441,250 @@ void ClaudeImporter::loadLooseChatPage()
         setStatus(QStringLiteral("Listing chats without a project… %1 found so far.").arg(m_chatQueue.size()));
         loadLooseChatPage();
     });
+}
+
+namespace
+{
+// Plain summary lines for the dry run: what each checked row would do.
+QString projectPreviewLine(const QString &name, const ClaudeDryRun::ProjectCounts &c)
+{
+    const QString label = name.isEmpty() ? QStringLiteral("Untitled project") : name;
+    if (c.nothingToDo())
+        return QStringLiteral("“%1”: nothing to do.").arg(label);
+    QString line = QStringLiteral("“%1” — %2.").arg(label, c.update ? QStringLiteral("update")
+                                                                     : QStringLiteral("new project"));
+    if (c.filesAdded + c.filesReplaced > 0)
+    {
+        const int n = c.filesAdded + c.filesReplaced;
+        QStringList bits;
+        if (c.filesAdded)
+            bits << QStringLiteral("%1 added").arg(c.filesAdded);
+        if (c.filesReplaced)
+            bits << QStringLiteral("%1 replaced").arg(c.filesReplaced);
+        line += QStringLiteral(" %1 file%2 (%3).")
+                        .arg(n)
+                        .arg(n == 1 ? QString() : QStringLiteral("s"))
+                        .arg(bits.join(QStringLiteral(", ")));
+    }
+    if (c.chatsCreated + c.chatsUpdated > 0)
+    {
+        const int n = c.chatsCreated + c.chatsUpdated;
+        QStringList bits;
+        if (c.chatsCreated)
+            bits << QStringLiteral("%1 new").arg(c.chatsCreated);
+        if (c.chatsUpdated)
+            bits << QStringLiteral("%1 updated").arg(c.chatsUpdated);
+        line += QStringLiteral(" %1 chat%2 (%3).")
+                        .arg(n)
+                        .arg(n == 1 ? QString() : QStringLiteral("s"))
+                        .arg(bits.join(QStringLiteral(", ")));
+    }
+    return line;
+}
+
+QString loosePreviewLine(int created, int updated)
+{
+    if (created + updated == 0)
+        return QStringLiteral("Chats not in a project: nothing to do.");
+    return QStringLiteral("Chats not in a project: %1 to import, %2 to update.").arg(created).arg(updated);
+}
+} // namespace
+
+void ClaudeImporter::preview(const QVariantList &projectUuids, bool includeLoose)
+{
+    if (m_busy)
+        return;
+    m_selUuids.clear();
+    for (const QVariant &v : projectUuids)
+    {
+        const QString uuid = v.toString();
+        if (!uuid.isEmpty() && !m_selUuids.contains(uuid))
+            m_selUuids << uuid;
+    }
+    m_selLoose = includeLoose;
+    if (m_selUuids.isEmpty() && !m_selLoose)
+        return;
+    QString err;
+    if (!ensureSession(&err))
+    {
+        setError(err);
+        return;
+    }
+    setError({});
+    setSummary({});
+    m_previewLines.clear();
+    m_previewQueue.clear();
+    for (const QString &uuid : m_selUuids)
+        m_previewQueue.append(uuid);
+    m_previewLoose = includeLoose;
+    m_probeOffset = 0;
+    m_probeCreated = 0;
+    m_probeUpdated = 0;
+    holdBusy();
+    setImportingId(workingImportId());
+    setStatus(QStringLiteral("Checking what would be imported…"));
+    probeNext();
+}
+
+void ClaudeImporter::probeNext()
+{
+    if (!m_previewQueue.isEmpty())
+    {
+        probeProject(m_previewQueue.takeFirst().toString());
+        return;
+    }
+    if (m_previewLoose)
+    {
+        m_previewLoose = false;
+        probeLoosePage();
+        return;
+    }
+    finishPreview();
+}
+
+void ClaudeImporter::probeProject(const QString &uuid)
+{
+    // Reads the same three listings the import itself uses, then compares them
+    // with what is stored here. Nothing is merged or written.
+    const QString detail = QStringLiteral("/api/organizations/%1/projects/%2").arg(m_session.orgId, uuid);
+    getJson(detail, [this, uuid](const QJsonDocument &doc, const QString &err)
+    {
+        if (!err.isEmpty() || !doc.isObject())
+        {
+            failProbe(err.isEmpty() ? QStringLiteral("Could not load that Claude project.") : err);
+            return;
+        }
+        const QString name = doc.object().value(QStringLiteral("name")).toString();
+        setStatus(QStringLiteral("Checking “%1”…").arg(name.isEmpty() ? QStringLiteral("Untitled project") : name));
+        const QString docsPath = QStringLiteral("/api/organizations/%1/projects/%2/docs").arg(m_session.orgId, uuid);
+        getJson(docsPath, [this, uuid, name](const QJsonDocument &doc, const QString &err)
+        {
+            if (!err.isEmpty())
+            {
+                failProbe(err);
+                return;
+            }
+            const QJsonArray docs = doc.isArray() ? doc.array() : doc.object().value(QStringLiteral("data")).toArray();
+            const QString convPath = QStringLiteral("/api/organizations/%1/projects/%2/conversations")
+                                         .arg(m_session.orgId, uuid);
+            getJson(convPath, [this, uuid, name, docs](const QJsonDocument &doc, const QString &err)
+            {
+                if (!err.isEmpty())
+                {
+                    failProbe(err);
+                    return;
+                }
+                const QJsonArray convs = doc.isArray() ? doc.array() : doc.object().value(QStringLiteral("data")).toArray();
+                const ClaudeDryRun::ProjectCounts c = ClaudeDryRun::project(m_store, uuid, name, docs, convs);
+                m_previewLines << projectPreviewLine(name, c);
+                probeNext();
+            });
+        });
+    });
+}
+
+void ClaudeImporter::probeLoosePage()
+{
+    // The same paging the loose import uses, one request at a time; the chat
+    // bodies are not fetched until the import is confirmed.
+    setStatus(QStringLiteral("Checking chats without a project…"));
+    const QString path = QStringLiteral("/api/organizations/%1/chat_conversations?limit=%2&offset=%3")
+                             .arg(m_session.orgId)
+                             .arg(kChatPage)
+                             .arg(m_probeOffset);
+    getJson(path, [this](const QJsonDocument &doc, const QString &err)
+    {
+        if (!err.isEmpty())
+        {
+            failProbe(err);
+            return;
+        }
+        const QJsonArray arr = doc.isArray() ? doc.array() : doc.object().value(QStringLiteral("data")).toArray();
+        const ClaudeDryRun::ChatCounts c = ClaudeDryRun::chats(m_store, arr, true);
+        m_probeCreated += c.created;
+        m_probeUpdated += c.updated;
+        m_probeOffset += arr.size();
+        if (arr.size() < kChatPage)
+        {
+            m_previewLines << loosePreviewLine(m_probeCreated, m_probeUpdated);
+            probeNext();
+            return;
+        }
+        setStatus(QStringLiteral("Checking chats without a project… %1 found so far.").arg(m_probeCreated + m_probeUpdated));
+        probeLoosePage();
+    });
+}
+
+void ClaudeImporter::finishPreview()
+{
+    setSummary(m_previewLines.join(QLatin1Char('\n')));
+    setStatus({});
+    setImportingId({});
+    releaseBusy();
+}
+
+void ClaudeImporter::failProbe(const QString &err)
+{
+    m_previewQueue.clear();
+    m_previewLoose = false;
+    setStatus({});
+    setImportingId({});
+    setError(err);
+    releaseBusy();
+}
+
+void ClaudeImporter::confirmImport()
+{
+    if (m_busy || (m_selUuids.isEmpty() && !m_selLoose))
+        return;
+    QString err;
+    if (!ensureSession(&err))
+    {
+        setError(err);
+        return;
+    }
+    setError({});
+    setSummary({});
+    m_importQueue.clear();
+    for (const QString &uuid : m_selUuids)
+        m_importQueue.append(uuid);
+    m_importLoosePending = m_selLoose;
+    holdBusy();
+    setImportingId(workingImportId());
+    setStatus(QStringLiteral("Importing…"));
+    importNextRow();
+}
+
+void ClaudeImporter::importNextRow()
+{
+    if (!m_importQueue.isEmpty())
+    {
+        importProject(m_importQueue.takeFirst().toString());
+        return;
+    }
+    if (m_importLoosePending)
+    {
+        m_importLoosePending = false;
+        startLooseImport();
+        return;
+    }
+    finishRun();
+}
+
+void ClaudeImporter::finishRun()
+{
+    setImportingId({});
+    releaseBusy();
+}
+
+void ClaudeImporter::failRun(const QString &err)
+{
+    m_importQueue.clear();
+    m_importLoosePending = false;
+    m_chatQueue.clear();
+    m_importLoose = false;
+    setStatus({});
+    setImportingId({});
+    setError(err);
+    releaseBusy();
 }

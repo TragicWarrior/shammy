@@ -1,5 +1,6 @@
 #include "Util.h"
 #include "import/ClaudeChatMerge.h"
+#include "import/ClaudeDryRun.h"
 #include "persist/Store.h"
 
 #include <QJsonArray>
@@ -175,6 +176,129 @@ private slots:
         QCOMPARE(c.title, QStringLiteral("Portugal"));
         QCOMPARE(c.model, QStringLiteral("qwen-local"));
         QVERIFY(!c.pinned);
+    }
+
+    // -- the dry run counts what an import would do, and writes nothing ------
+
+    static QJsonObject docFile(const QString &name)
+    {
+        return {{QStringLiteral("file_name"), name}, {QStringLiteral("content"), QStringLiteral("body")}};
+    }
+    static QJsonObject listedChat(const QString &uuid, bool temporary = false, const QString &projectUuid = {})
+    {
+        QJsonObject o{{QStringLiteral("uuid"), uuid}, {QStringLiteral("is_temporary"), temporary}};
+        if (!projectUuid.isEmpty())
+            o.insert(QStringLiteral("project_uuid"), projectUuid);
+        return o;
+    }
+
+    void theDryRunCountsAProjectUpdateWithoutWriting()
+    {
+        // A local project from an earlier import: one file, one chat.
+        Project p;
+        p.id = newId();
+        p.name = QStringLiteral("Trip plan");
+        p.sourceId = QStringLiteral("src-1");
+        p.createdAt = p.updatedAt = nowMs();
+        store->upsertProject(p);
+        ProjectFile f;
+        f.id = newId();
+        f.projectId = p.id;
+        f.filename = QStringLiteral("notes.md");
+        f.size = 4;
+        store->upsertProjectFile(f);
+        Conversation c;
+        c.id = QStringLiteral("c1");
+        c.projectId = p.id;
+        c.title = QStringLiteral("Trip plan");
+        c.createdAt = c.updatedAt = nowMs();
+        store->upsertConversation(c);
+
+        const QJsonArray docs{docFile(QStringLiteral("notes.md")), docFile(QStringLiteral("plan.txt")),
+                              docFile(QString())};
+        const QJsonArray convs{listedChat(QStringLiteral("c1")), listedChat(QStringLiteral("c2")),
+                               listedChat(QStringLiteral("c3"), true), listedChat(QString())};
+        const auto counts = ClaudeDryRun::project(store.get(), QStringLiteral("src-1"), QStringLiteral("Trip plan"),
+                                                  docs, convs);
+        QVERIFY(counts.update);
+        QCOMPARE(counts.filesAdded, 1);
+        QCOMPARE(counts.filesReplaced, 1);
+        QCOMPARE(counts.chatsCreated, 1);
+        QCOMPARE(counts.chatsUpdated, 1);
+        QVERIFY(!counts.nothingToDo());
+        // The dry run only counted: nothing new was stored.
+        QVERIFY(store->conversation(QStringLiteral("c2")).id.isEmpty());
+        QCOMPARE(store->projectFiles(p.id).size(), 1);
+        QCOMPARE(store->conversations(p.id).size(), 1);
+    }
+
+    void theDryRunCountsANewProject()
+    {
+        const QJsonArray docs{docFile(QStringLiteral("notes.md")), docFile(QStringLiteral("plan.txt"))};
+        const QJsonArray convs{listedChat(QStringLiteral("c1")), listedChat(QStringLiteral("c2"))};
+        const auto counts = ClaudeDryRun::project(store.get(), QStringLiteral("src-9"), QStringLiteral("Fresh"),
+                                                  docs, convs);
+        QVERIFY(!counts.update);
+        QCOMPARE(counts.filesAdded, 2);
+        QCOMPARE(counts.filesReplaced, 0);
+        QCOMPARE(counts.chatsCreated, 2);
+        QCOMPARE(counts.chatsUpdated, 0);
+        QVERIFY(store->conversation(QStringLiteral("c1")).id.isEmpty());
+    }
+
+    void theDryRunSaysWhenAProjectHasNothingToDo()
+    {
+        Project p;
+        p.id = newId();
+        p.name = QStringLiteral("Same files");
+        p.createdAt = p.updatedAt = nowMs();
+        store->upsertProject(p);
+
+        // The project is here and Claude has nothing new for it: nothing to do.
+        const auto counts = ClaudeDryRun::project(store.get(), QString(), QStringLiteral("Same files"), {}, {});
+        QVERIFY(counts.update); // matched by name, like the import itself
+        QVERIFY(counts.nothingToDo());
+
+        // One file that is already here is still a replacement, not nothing.
+        ProjectFile f;
+        f.id = newId();
+        f.projectId = p.id;
+        f.filename = QStringLiteral("notes.md");
+        f.size = 4;
+        store->upsertProjectFile(f);
+        const QJsonArray docs{docFile(QStringLiteral("notes.md"))};
+        const auto again = ClaudeDryRun::project(store.get(), QString(), QStringLiteral("Same files"), docs, {});
+        QVERIFY(!again.nothingToDo());
+        QCOMPARE(again.filesReplaced, 1);
+        QCOMPARE(again.filesAdded, 0);
+    }
+
+    void theLooseDryRunCountsOnlyChatsWithoutAProject()
+    {
+        // One of the loose chats is already here; the rest are new.
+        Conversation c;
+        c.id = QStringLiteral("f2");
+        c.title = QStringLiteral("f2");
+        c.createdAt = c.updatedAt = nowMs();
+        store->upsertConversation(c);
+
+        const QJsonArray list{listedChat(QStringLiteral("f1")),
+                              listedChat(QStringLiteral("f2")),
+                              listedChat(QStringLiteral("f3"), true),           // temporary
+                              listedChat(QStringLiteral("f4"), false, QStringLiteral("p1")), // in a project
+                              listedChat(QString())};
+        const auto counts = ClaudeDryRun::chats(store.get(), list, true);
+        QCOMPARE(counts.created, 1);
+        QCOMPARE(counts.updated, 1);
+        // The count writes nothing.
+        QVERIFY(store->conversation(QStringLiteral("f1")).id.isEmpty());
+        QVERIFY(store->conversation(QStringLiteral("f3")).id.isEmpty());
+        QVERIFY(store->conversation(QStringLiteral("f4")).id.isEmpty());
+
+        // A project's own listing counts its chats too, temporary ones apart.
+        const auto inProject = ClaudeDryRun::chats(store.get(), list, false);
+        QCOMPARE(inProject.created, 2); // f1 and f4
+        QCOMPARE(inProject.updated, 1); // f2
     }
 
     void importingAgainKeepsWhatWasAddedHere()
