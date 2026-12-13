@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import Shammy.Highlight 1.0
 
 Rectangle {
     id: root
@@ -79,5 +80,15 @@ Rectangle {
                 }
             }
         }
+    }
+    // Paints over the document as the text changes; the text itself stays
+    // plain, so Copy and mouse selection keep working on it.
+    CodeHighlighter {
+        document: textArea.textDocument
+        language: root.language
+        commentColor: Theme.codeComment
+        stringColor: Theme.codeString
+        keywordColor: Theme.codeKeyword
+        numberColor: Theme.codeNumber
     }
 }

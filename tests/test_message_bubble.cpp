@@ -12,6 +12,8 @@
 #include <QUrl>
 #include <QtTest>
 
+#include "artifacts/CodeHighlighter.h"
+
 #include <memory>
 
 // MessageBubble's live tool flags follow chat.toolActivityMessageId.
@@ -593,6 +595,9 @@ private slots:
         chat.setImageActivity(QStringLiteral("Drawing... 40% (sampling), about 20 s left"));
         chat.setImageActivityJobId(QStringLiteral("job-a"));
 
+        // Same registration main() does before loading MessageBubble, whose
+        // CodeBlock imports Shammy.Highlight.
+        CodeHighlighter::registerType();
         QQmlEngine engine;
         engine.addImportPath(dir.path());
         engine.rootContext()->setContextProperty(QStringLiteral("chat"), &chat);
@@ -676,6 +681,7 @@ private slots:
         // Only MessageBubble.qml. Font notices on macOS CI must not fail this.
         QTest::failOnWarning(QRegularExpression(QStringLiteral("MessageBubble\\.qml")));
 
+        CodeHighlighter::registerType();
         QQmlEngine engine;
         engine.addImportPath(dir.path());
         engine.rootContext()->setContextProperty(QStringLiteral("chat"), &chat);

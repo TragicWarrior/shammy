@@ -12,6 +12,7 @@ endfunction()
 
 shammy_test(test_sseparser)
 shammy_test(test_artifacts)
+shammy_test(test_code_highlight)
 shammy_test(test_mcp_framing)
 shammy_test(test_store)
 shammy_test(test_openai_request)

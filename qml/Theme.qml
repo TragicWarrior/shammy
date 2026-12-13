@@ -23,6 +23,11 @@ QtObject {
     readonly property color sendFg: dark ? "#0d0d0d" : "#ffffff"
     readonly property color sendDisabled: dark ? "#676767" : "#c6c6c6"
     readonly property color codeBg: dark ? "#0d0d0d" : "#f7f7f8"
+    // Syntax colours for the code block; quiet against the near-monochrome theme.
+    readonly property color codeComment: dark ? "#7d7d7d" : "#8e8e8e"
+    readonly property color codeKeyword: dark ? "#82aaff" : "#1d4ed8"
+    readonly property color codeString: dark ? "#98c379" : "#1a7f37"
+    readonly property color codeNumber: dark ? "#d19a66" : "#b45309"
     readonly property color warning: "#f59e0b"
     readonly property color privacy: "#7c3aed"
     readonly property color privacyFg: "#ececec"
