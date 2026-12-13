@@ -1,3 +1,15 @@
+shammy (0.17.0-1) unstable; urgency=medium
+
+  * Claude import can bring in chats that are not in a project. They stay
+    out of a project, and importing them again updates the ones already
+    here.
+  * The import dialog lists checkboxes, with Select all. Okay shows what
+    would change, one card per row, and writes nothing until Confirm.
+  * When an import finishes, the dialog stays open with what was imported
+    and a Close button.
+
+ -- Bryan Christ <bryan.christ@gmail.com>  Sat, 12 Dec 2026 21:16:50 -0600
+
 shammy (0.16.1-1) unstable; urgency=medium
 
   * The token counter shows how fast the model is writing, in tokens per
