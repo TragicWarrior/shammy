@@ -4,6 +4,7 @@
 #include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QObject>
+#include <QStringList>
 #include <QVariantList>
 
 #include <functional>
@@ -20,8 +21,12 @@ class ClaudeImporter : public QObject
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
     Q_PROPERTY(QString importingId READ importingId NOTIFY importingIdChanged)
-    // What a finished dry run says will happen; empty outside a dry run.
+    // Non-empty once a dry run has a report. The report itself is summaryRows.
     Q_PROPERTY(QString summary READ summary NOTIFY summaryChanged)
+    // One map per checked row: title, badge, idle, and a list of detail lines.
+    Q_PROPERTY(QVariantList summaryRows READ summaryRows NOTIFY summaryChanged)
+    // One line per imported project, plus the loose-chat line, after a run.
+    Q_PROPERTY(QStringList resultLines READ resultLines NOTIFY resultLinesChanged)
 public:
     explicit ClaudeImporter(ProjectController *projects, Store *store, SettingsController *settings,
                             QObject *parent = nullptr);
@@ -32,6 +37,8 @@ public:
     QString status() const { return m_status; }
     QString importingId() const { return m_importingId; }
     QString summary() const { return m_summary; }
+    QVariantList summaryRows() const { return m_summaryRows; }
+    QStringList resultLines() const { return m_resultLines; }
 
     Q_INVOKABLE void refresh();
     // Dry run for the checked rows: reads Claude and compares with what is
@@ -47,6 +54,7 @@ signals:
     void statusChanged();
     void importingIdChanged();
     void summaryChanged();
+    void resultLinesChanged();
 
 private:
     struct Session
@@ -94,6 +102,7 @@ private:
     QString m_status;
     QString m_importingId;
     QString m_summary;
+    QVariantList m_summaryRows;
     QString m_importLocalId;
     QString m_importName;
     int m_importFiles = 0;
@@ -106,6 +115,7 @@ private:
     int m_importLooseUpdated = 0;
     int m_listOffset = 0;
     QString m_importNote;
+    QStringList m_resultLines;
     QList<QJsonObject> m_chatQueue;
     // The checked rows, kept between the dry run and the confirmed import.
     QStringList m_selUuids;
@@ -113,7 +123,7 @@ private:
     // Dry-run state.
     QVariantList m_previewQueue;
     bool m_previewLoose = false;
-    QStringList m_previewLines;
+    QVariantList m_previewRows;
     int m_probeOffset = 0;
     int m_probeCreated = 0;
     int m_probeUpdated = 0;

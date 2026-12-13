@@ -233,7 +233,8 @@ void ClaudeImporter::finishImport()
     }
     if (!m_importNote.isEmpty())
         msg += m_importNote;
-    setStatus(msg);
+    m_resultLines << msg;
+    emit resultLinesChanged();
     setError({});
     m_chatQueue.clear();
     m_importLocalId.clear();
@@ -445,48 +446,58 @@ void ClaudeImporter::loadLooseChatPage()
 
 namespace
 {
-// Plain summary lines for the dry run: what each checked row would do.
-QString projectPreviewLine(const QString &name, const ClaudeDryRun::ProjectCounts &c)
+QString counted(int n, const QString &one, const QString &many)
+{
+    return QStringLiteral("%1 %2").arg(n).arg(n == 1 ? one : many);
+}
+
+// One card in the dry-run report. `idle` is a row that would change nothing.
+QVariantMap previewRow(const QString &title, const QString &badge, bool idle,
+                       const QStringList &details)
+{
+    QVariantMap row;
+    row.insert(QStringLiteral("title"), title);
+    row.insert(QStringLiteral("badge"), badge);
+    row.insert(QStringLiteral("idle"), idle);
+    row.insert(QStringLiteral("details"), details);
+    return row;
+}
+
+QVariantMap projectPreviewRow(const QString &name, const ClaudeDryRun::ProjectCounts &c)
 {
     const QString label = name.isEmpty() ? QStringLiteral("Untitled project") : name;
     if (c.nothingToDo())
-        return QStringLiteral("“%1”: nothing to do.").arg(label);
-    QString line = QStringLiteral("“%1” — %2.").arg(label, c.update ? QStringLiteral("update")
-                                                                     : QStringLiteral("new project"));
-    if (c.filesAdded + c.filesReplaced > 0)
-    {
-        const int n = c.filesAdded + c.filesReplaced;
-        QStringList bits;
-        if (c.filesAdded)
-            bits << QStringLiteral("%1 added").arg(c.filesAdded);
-        if (c.filesReplaced)
-            bits << QStringLiteral("%1 replaced").arg(c.filesReplaced);
-        line += QStringLiteral(" %1 file%2 (%3).")
-                        .arg(n)
-                        .arg(n == 1 ? QString() : QStringLiteral("s"))
-                        .arg(bits.join(QStringLiteral(", ")));
-    }
-    if (c.chatsCreated + c.chatsUpdated > 0)
-    {
-        const int n = c.chatsCreated + c.chatsUpdated;
-        QStringList bits;
-        if (c.chatsCreated)
-            bits << QStringLiteral("%1 new").arg(c.chatsCreated);
-        if (c.chatsUpdated)
-            bits << QStringLiteral("%1 updated").arg(c.chatsUpdated);
-        line += QStringLiteral(" %1 chat%2 (%3).")
-                        .arg(n)
-                        .arg(n == 1 ? QString() : QStringLiteral("s"))
-                        .arg(bits.join(QStringLiteral(", ")));
-    }
-    return line;
+        return previewRow(label, QStringLiteral("Nothing to do"), true, {});
+    QStringList details;
+    if (c.filesAdded > 0)
+        details << counted(c.filesAdded, QStringLiteral("file added"),
+                           QStringLiteral("files added"));
+    if (c.filesReplaced > 0)
+        details << counted(c.filesReplaced, QStringLiteral("file replaced"),
+                           QStringLiteral("files replaced"));
+    if (c.chatsCreated > 0)
+        details << counted(c.chatsCreated, QStringLiteral("new chat"),
+                           QStringLiteral("new chats"));
+    if (c.chatsUpdated > 0)
+        details << counted(c.chatsUpdated, QStringLiteral("chat updated"),
+                           QStringLiteral("chats updated"));
+    const QString badge = c.update ? QStringLiteral("Update") : QStringLiteral("New");
+    return previewRow(label, badge, false, details);
 }
 
-QString loosePreviewLine(int created, int updated)
+QVariantMap loosePreviewRow(int created, int updated)
 {
+    const QString title = QStringLiteral("Chats not in a project");
     if (created + updated == 0)
-        return QStringLiteral("Chats not in a project: nothing to do.");
-    return QStringLiteral("Chats not in a project: %1 to import, %2 to update.").arg(created).arg(updated);
+        return previewRow(title, QStringLiteral("Nothing to do"), true, {});
+    QStringList details;
+    if (created > 0)
+        details << counted(created, QStringLiteral("new chat"),
+                           QStringLiteral("new chats"));
+    if (updated > 0)
+        details << counted(updated, QStringLiteral("chat updated"),
+                           QStringLiteral("chats updated"));
+    return previewRow(title, QStringLiteral("Import"), false, details);
 }
 } // namespace
 
@@ -511,8 +522,9 @@ void ClaudeImporter::preview(const QVariantList &projectUuids, bool includeLoose
         return;
     }
     setError({});
+    m_summaryRows.clear();
+    m_previewRows.clear();
     setSummary({});
-    m_previewLines.clear();
     m_previewQueue.clear();
     for (const QString &uuid : m_selUuids)
         m_previewQueue.append(uuid);
@@ -576,7 +588,7 @@ void ClaudeImporter::probeProject(const QString &uuid)
                 }
                 const QJsonArray convs = doc.isArray() ? doc.array() : doc.object().value(QStringLiteral("data")).toArray();
                 const ClaudeDryRun::ProjectCounts c = ClaudeDryRun::project(m_store, uuid, name, docs, convs);
-                m_previewLines << projectPreviewLine(name, c);
+                m_previewRows << projectPreviewRow(name, c);
                 probeNext();
             });
         });
@@ -606,7 +618,7 @@ void ClaudeImporter::probeLoosePage()
         m_probeOffset += arr.size();
         if (arr.size() < kChatPage)
         {
-            m_previewLines << loosePreviewLine(m_probeCreated, m_probeUpdated);
+            m_previewRows << loosePreviewRow(m_probeCreated, m_probeUpdated);
             probeNext();
             return;
         }
@@ -617,7 +629,8 @@ void ClaudeImporter::probeLoosePage()
 
 void ClaudeImporter::finishPreview()
 {
-    setSummary(m_previewLines.join(QLatin1Char('\n')));
+    m_summaryRows = m_previewRows;
+    setSummary(m_previewRows.isEmpty() ? QString() : QStringLiteral("ready"));
     setStatus({});
     setImportingId({});
     releaseBusy();
@@ -645,6 +658,8 @@ void ClaudeImporter::confirmImport()
     }
     setError({});
     setSummary({});
+    m_resultLines.clear();
+    emit resultLinesChanged();
     m_importQueue.clear();
     for (const QString &uuid : m_selUuids)
         m_importQueue.append(uuid);
@@ -673,6 +688,12 @@ void ClaudeImporter::importNextRow()
 
 void ClaudeImporter::finishRun()
 {
+    if (m_resultLines.isEmpty())
+    {
+        m_resultLines << QStringLiteral("Nothing new was imported.");
+        emit resultLinesChanged();
+    }
+    setStatus({});
     setImportingId({});
     releaseBusy();
 }

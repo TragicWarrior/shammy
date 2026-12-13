@@ -292,17 +292,18 @@ Item {
         onOpened: importDlg.reset()
         onClosed: importDlg.reset()
 
-        // The dry run and the import both end with busy going false; land back
-        // on the checkboxes, or on the summary when one came of the dry run.
+        // Both runs end when busy goes false. A dry run lands on the summary,
+        // or back on the checkboxes when it produced none. A finished import
+        // lands on the confirmation screen; an error returns to the checkboxes.
         Connections {
             target: claudeImport
             function onBusyChanged() {
                 if (claudeImport.busy)
                     return
                 if (importDlg.view === "preview")
-                    importDlg.view = claudeImport.summary.length > 0 ? "summary" : "select"
+                    importDlg.view = claudeImport.summaryRows.length > 0 ? "summary" : "select"
                 else if (importDlg.view === "importing")
-                    importDlg.view = "select"
+                    importDlg.view = claudeImport.error.length > 0 ? "select" : "done"
             }
         }
 
@@ -322,6 +323,7 @@ Item {
             }
             Text {
                 Layout.fillWidth: true
+                visible: importDlg.view !== "done"
                 text: "Reads projects from the signed-in Claude Desktop session (name, description, instructions, files, and chats). Oversize context is imported anyway; the meter turns red."
                 color: Theme.muted
                 wrapMode: Text.Wrap
@@ -541,14 +543,14 @@ Item {
                 }
             }
 
-            // -- what the dry run counted -------------------------------------
+            // -- what the import did ------------------------------------------
             Flickable {
-                visible: importDlg.view === "summary"
+                visible: importDlg.view === "done"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
                 contentWidth: width
-                contentHeight: summaryText.height
+                contentHeight: doneCol.height
                 ScrollBar.vertical: ScrollBar {
                     policy: size < 1 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
                     implicitWidth: 12
@@ -565,20 +567,117 @@ Item {
                         opacity: 0.45
                     }
                 }
-                Text {
-                    id: summaryText
+                Column {
+                    id: doneCol
                     width: parent.width - 16
-                    text: claudeImport.summary
-                    color: Theme.text
-                    wrapMode: Text.Wrap
-                    font.pixelSize: 13
+                    spacing: 12
+                    Text {
+                        width: parent.width
+                        text: "Import finished"
+                        color: Theme.text
+                        font.pixelSize: 16
+                        font.weight: Font.DemiBold
+                        wrapMode: Text.Wrap
+                    }
+                    Repeater {
+                        model: claudeImport.resultLines
+                        Text {
+                            required property string modelData
+                            width: doneCol.width
+                            text: modelData
+                            color: Theme.text
+                            font.pixelSize: 13
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+            }
+
+            // -- what the dry run counted -------------------------------------
+            Flickable {
+                visible: importDlg.view === "summary"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                contentWidth: width
+                contentHeight: summaryCol.height
+                ScrollBar.vertical: ScrollBar {
+                    policy: size < 1 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                    implicitWidth: 12
+                    minimumSize: 0.08
+                    contentItem: Rectangle {
+                        implicitWidth: 8
+                        radius: 4
+                        color: Theme.muted
+                        opacity: 0.9
+                    }
+                    background: Rectangle {
+                        implicitWidth: 12
+                        color: Theme.sidebar
+                        opacity: 0.45
+                    }
+                }
+                Column {
+                    id: summaryCol
+                    width: parent.width - 16
+                    spacing: 8
+                    Repeater {
+                        model: claudeImport.summaryRows
+                        Rectangle {
+                            required property var modelData
+                            width: summaryCol.width
+                            radius: 10
+                            color: Theme.panel
+                            border.color: Theme.border
+                            implicitHeight: cardCol.implicitHeight + 20
+                            height: implicitHeight
+                            ColumnLayout {
+                                id: cardCol
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.margins: 10
+                                spacing: 2
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: modelData.title
+                                        color: Theme.text
+                                        font.pixelSize: 14
+                                        font.weight: Font.DemiBold
+                                        elide: Text.ElideRight
+                                    }
+                                    Text {
+                                        text: modelData.badge
+                                        color: modelData.idle ? Theme.muted : Theme.text
+                                        font.pixelSize: 11
+                                        font.weight: Font.DemiBold
+                                    }
+                                }
+                                Repeater {
+                                    model: modelData.details
+                                    Text {
+                                        required property string modelData
+                                        Layout.fillWidth: true
+                                        text: "·  " + modelData
+                                        color: Theme.muted
+                                        font.pixelSize: 12
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 spacing: 8
-                visible: importDlg.view === "select" ? true : importDlg.view === "summary"
+                visible: importDlg.view === "preview" ? false
+                         : importDlg.view === "importing" ? false : true
                 Rectangle {
                     width: 88
                     height: 34
@@ -587,24 +686,26 @@ Item {
                     color: "transparent"
                     Text {
                         anchors.centerIn: parent
-                        text: importDlg.view === "select" ? "Cancel" : "Back"
+                        text: importDlg.view === "select" ? "Cancel"
+                              : importDlg.view === "done" ? "Close" : "Back"
                         color: Theme.text
                         font.pixelSize: 13
                     }
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
-                        // Cancel closes and writes nothing; Back returns to the
+                        // Cancel and Close leave the dialog. Back returns to the
                         // checkboxes and writes nothing.
                         onClicked: {
-                            if (importDlg.view === "select")
-                                importDlg.close()
-                            else
+                            if (importDlg.view === "summary")
                                 importDlg.view = "select"
+                            else
+                                importDlg.close()
                         }
                     }
                 }
                 Rectangle {
+                    visible: importDlg.view !== "done"
                     width: 88
                     height: 34
                     radius: 8
