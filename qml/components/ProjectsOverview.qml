@@ -249,6 +249,16 @@ Item {
         property var pickedList: []
         property bool loosePicked: false
         property bool anyPicked: importDlg.loosePicked ? true : importDlg.pickedList.length > 0
+        readonly property bool allPicked: {
+            if (!importDlg.loosePicked)
+                return false
+            const projects = claudeImport.projects
+            for (let i = 0; i < projects.length; ++i) {
+                if (importDlg.pickedList.indexOf(projects[i].uuid) < 0)
+                    return false
+            }
+            return true
+        }
         readonly property var spinFrames: ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 
         function toggleProject(uuid) {
@@ -259,6 +269,19 @@ Item {
             else
                 list.push(uuid)
             importDlg.pickedList = list
+        }
+        function toggleAll() {
+            if (importDlg.allPicked) {
+                importDlg.pickedList = []
+                importDlg.loosePicked = false
+                return
+            }
+            const ids = []
+            const projects = claudeImport.projects
+            for (let i = 0; i < projects.length; ++i)
+                ids.push(projects[i].uuid)
+            importDlg.pickedList = ids
+            importDlg.loosePicked = true
         }
         function reset() {
             importDlg.view = "select"
@@ -342,6 +365,46 @@ Item {
             }
 
             // -- the rows to import ------------------------------------------
+            Rectangle {
+                visible: importDlg.view === "select"
+                Layout.fillWidth: true
+                height: 32
+                radius: 8
+                color: "transparent"
+                Rectangle {
+                    id: allMark
+                    width: 18
+                    height: 18
+                    radius: 4
+                    anchors.left: parent.left
+                    anchors.leftMargin: 12
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: Theme.bg
+                    border.color: importDlg.allPicked ? Theme.text : Theme.border
+                    border.width: 1
+                    Text {
+                        anchors.centerIn: parent
+                        visible: importDlg.allPicked
+                        text: "✓"
+                        color: Theme.text
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                    }
+                }
+                Text {
+                    anchors.left: allMark.right
+                    anchors.leftMargin: 10
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Select all"
+                    color: Theme.text
+                    font.pixelSize: 13
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: importDlg.toggleAll()
+                }
+            }
             ListView {
                 visible: importDlg.view === "select"
                 Layout.fillWidth: true
@@ -349,6 +412,24 @@ Item {
                 clip: true
                 spacing: 6
                 model: claudeImport.projects
+                ScrollBar.vertical: ScrollBar {
+                    // Stay visible while the rows overflow. The default bar
+                    // fades, so a long list looks like it does not scroll.
+                    policy: size < 1 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                    implicitWidth: 12
+                    minimumSize: 0.08
+                    contentItem: Rectangle {
+                        implicitWidth: 8
+                        radius: 4
+                        color: Theme.muted
+                        opacity: 0.9
+                    }
+                    background: Rectangle {
+                        implicitWidth: 12
+                        color: Theme.sidebar
+                        opacity: 0.45
+                    }
+                }
                 delegate: Rectangle {
                     required property var modelData
                     width: ListView.view.width
@@ -381,7 +462,7 @@ Item {
                         anchors.left: pickMark.right
                         anchors.leftMargin: 10
                         anchors.right: parent.right
-                        anchors.rightMargin: 12
+                        anchors.rightMargin: 20
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 2
                         Text {
@@ -468,9 +549,25 @@ Item {
                 clip: true
                 contentWidth: width
                 contentHeight: summaryText.height
+                ScrollBar.vertical: ScrollBar {
+                    policy: size < 1 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                    implicitWidth: 12
+                    minimumSize: 0.08
+                    contentItem: Rectangle {
+                        implicitWidth: 8
+                        radius: 4
+                        color: Theme.muted
+                        opacity: 0.9
+                    }
+                    background: Rectangle {
+                        implicitWidth: 12
+                        color: Theme.sidebar
+                        opacity: 0.45
+                    }
+                }
                 Text {
                     id: summaryText
-                    width: parent.width
+                    width: parent.width - 16
                     text: claudeImport.summary
                     color: Theme.text
                     wrapMode: Text.Wrap
