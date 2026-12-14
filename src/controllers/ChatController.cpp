@@ -888,6 +888,7 @@ void ChatController::beginSession(bool priv)
     loadArtifacts();
     m_suppressAutoCompact = false;
     m_autoCompactPasses = 0;
+    m_pendingSend = false;
     m_serverUsage = -1;
     m_serverUsageConv.clear();
     setCompactStatus({});
@@ -974,6 +975,7 @@ void ChatController::openConversation(const QString &id)
     loadArtifacts();
     m_suppressAutoCompact = false;
     m_autoCompactPasses = 0;
+    m_pendingSend = false;
     m_serverUsage = -1;
     m_serverUsageConv.clear();
     setCompactStatus({});
@@ -1607,6 +1609,29 @@ bool ChatController::send()
     m_forceFinalWrite = false;
     m_finalWriteAttempts = 0;
     m_imageShown = false;
+
+    // A chat that is already over the model's window — an imported one, most
+    // often — compacts before the prompt goes out, not after a failed reply.
+    // The user message was stored above and the plan keeps the newest user
+    // turns, so it survives the summary; the reply is sent once the summary is
+    // applied. When compaction does not actually start (no model, nothing to
+    // summarize), the prompt goes out as before. Imported chats have no server
+    // token total, so the character estimate — refreshed to count the message
+    // just stored — is the meter that decides.
+    refreshContextUsage();
+    if (!m_autoCompact && contextOverCompactThreshold())
+    {
+        const auto plan = Compact::plan(m_messages.all());
+        if (plan.canCompact())
+        {
+            startCompact({}, true);
+        }
+        if (compacting())
+        {
+            m_pendingSend = true;
+            return true;
+        }
+    }
     startGeneration();
     return true;
 }
@@ -2657,6 +2682,9 @@ void ChatController::stop()
     }
     if (m_compacting)
     {
+        // A prompt held back for a pre-send compaction is dropped too: the
+        // user stopped, not paused.
+        m_pendingSend = false;
         m_client->abortComplete();
         finishCompacting();
         setCompactStatus(QStringLiteral("Compaction cancelled."));
@@ -3452,6 +3480,7 @@ void ChatController::onCompactCompleted(const QString &text, const QString &fini
     }
     if (m_convId != m_compactConvId)
     {
+        m_pendingSend = false;
         finishCompacting();
         return;
     }
@@ -3462,8 +3491,15 @@ void ChatController::onCompactCompleted(const QString &text, const QString &fini
     // Do not ask again immediately: the same span would be cut off again.
     if (text.trimmed().isEmpty() || reason == QLatin1String("length"))
     {
+        const bool automatic = m_autoCompact;
         finishCompacting();
         setCompactStatus(QStringLiteral("Summary was cut short. Earlier turns were kept."));
+        // A prompt held back for this compaction still goes out: dropping the
+        // user's message would be worse than an over-full context.
+        if (automatic)
+        {
+            resumePendingSend();
+        }
         return;
     }
     QStringList summarizedIds;
@@ -3510,13 +3546,14 @@ void ChatController::onCompactCompleted(const QString &text, const QString &fini
     const int after = m_contextUsed;
     const int pctBefore = (lim > 0) ? qRound(100.0 * double(before) / double(lim)) : 0;
     const int pctAfter = (lim > 0) ? qRound(100.0 * double(after) / double(lim)) : 0;
-    const bool automatic = m_autoCompact;
+    // Captured before finishCompacting() clears it.
+    const bool automaticWas = m_autoCompact;
     finishCompacting();
     setCompactStatus(QStringLiteral("Compacted · %1 → %2 (%3% → %4%)")
                          .arg(formatUsageSize(before), formatUsageSize(after))
                          .arg(pctBefore)
                          .arg(pctAfter));
-    if (!automatic)
+    if (!automaticWas)
     {
         return;
     }
@@ -3526,9 +3563,14 @@ void ChatController::onCompactCompleted(const QString &text, const QString &fini
     if (m_autoCompactPasses < 2 && contextOverCompactThreshold())
     {
         startCompact({}, true, 1);
-        return;
+        // A prompt held back for this compaction waits for the follow-up too.
+        if (compacting())
+        {
+            return;
+        }
     }
     m_suppressAutoCompact = true;
+    resumePendingSend();
 }
 
 void ChatController::onCompactFailed(const QString &err)
@@ -3540,9 +3582,29 @@ void ChatController::onCompactFailed(const QString &err)
     finishCompacting();
     if (err == QLatin1String("aborted"))
     {
+        // The user stopped it; send() already dropped the held prompt.
         setCompactStatus(QStringLiteral("Compaction cancelled."));
         return;
     }
     setError(QStringLiteral("Compaction failed: ") + err);
     setCompactStatus({});
+    // A prompt held back for a compaction that failed still goes out.
+    resumePendingSend();
+}
+
+// Sends the prompt that send() held back while the pre-send compaction ran.
+// Called once the compaction is settled — applied, skipped, cut short or
+// failed — so the reply is generated against the summarized history.
+void ChatController::resumePendingSend()
+{
+    if (!m_pendingSend)
+    {
+        return;
+    }
+    m_pendingSend = false;
+    if (m_compacting || m_streaming)
+    {
+        return;
+    }
+    startGeneration();
 }
