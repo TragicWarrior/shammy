@@ -34,13 +34,24 @@ struct ConvRow
     QString id;
     QString title;
     bool pinned = false;
+    QString projectId;
 };
 
-// Conversations and favorites. Roles match the chat-row delegate.
+// Conversations and favorites. Roles match the chat-row delegate. The count
+// property mirrors ConversationListModel, which the sidebar sizes the
+// expanded-project sublist against.
 class ConvModel : public QAbstractListModel
 {
+    Q_OBJECT
+    Q_PROPERTY(int count READ count NOTIFY countChanged)
+
 public:
     QList<ConvRow> rows;
+
+    int count() const
+    {
+        return rows.size();
+    }
 
     int rowCount(const QModelIndex &parent = {}) const override
     {
@@ -65,7 +76,7 @@ public:
         case Qt::UserRole + 4:
             return QString();
         case Qt::UserRole + 5:
-            return QString();
+            return row.projectId;
         default:
             return {};
         }
@@ -81,20 +92,47 @@ public:
             {Qt::UserRole + 5, "projectId"},
         };
     }
+
+signals:
+    void countChanged();
 };
 
-// Empty project list. The delegate asks for these roles if a row exists.
+// One project row in the stub list.
+struct ProjectRow
+{
+    QString projectId;
+    QString name;
+};
+
+// Project list. Roles match the project-row delegate.
 class ProjectModel : public QAbstractListModel
 {
+    Q_OBJECT
+
 public:
+    QList<ProjectRow> rows;
+
     int rowCount(const QModelIndex &parent = {}) const override
     {
-        return parent.isValid() ? 0 : 0;
+        return parent.isValid() ? 0 : rows.size();
     }
 
-    QVariant data(const QModelIndex &, int) const override
+    QVariant data(const QModelIndex &index, int role) const override
     {
-        return {};
+        if (!index.isValid() || index.row() < 0 || index.row() >= rows.size())
+        {
+            return {};
+        }
+        const ProjectRow &row = rows.at(index.row());
+        switch (role)
+        {
+        case Qt::UserRole + 1:
+            return row.projectId;
+        case Qt::UserRole + 2:
+            return row.name;
+        default:
+            return {};
+        }
     }
 
     QHash<int, QByteArray> roleNames() const override
@@ -117,6 +155,10 @@ class StubChat : public QObject
     Q_PROPERTY(QString searchQuery MEMBER searchQuery NOTIFY changed)
     Q_PROPERTY(QObject *conversations MEMBER conversations NOTIFY changed)
     Q_PROPERTY(QObject *favorites MEMBER favorites NOTIFY changed)
+    Q_PROPERTY(QString conversationProjectId MEMBER conversationProjectId
+               NOTIFY conversationChanged)
+    Q_PROPERTY(QObject *expandedProjectChats MEMBER expandedProjectChats
+               NOTIFY conversationChanged)
 
 public:
     QString conversationId = QStringLiteral("gen");
@@ -124,6 +166,9 @@ public:
     QString searchQuery;
     QObject *conversations = nullptr;
     QObject *favorites = nullptr;
+    QString conversationProjectId;
+    QObject *expandedProjectChats = nullptr;
+    QString lastSetExpandedProject;
 
     QString generatingConversationId() const
     {
@@ -148,9 +193,23 @@ public:
     Q_INVOKABLE void deleteConversation(const QString &) {}
     Q_INVOKABLE void renameConversation(const QString &, const QString &) {}
     Q_INVOKABLE void moveToProject(const QString &, const QString &) {}
+    Q_INVOKABLE void setExpandedProject(const QString &projectId)
+    {
+        lastSetExpandedProject = projectId;
+    }
+
+    // Mirrors openConversation: the current chat becomes the given one and
+    // conversationChanged fires with its project already resolved.
+    void openAs(const QString &id, const QString &projectId)
+    {
+        conversationId = id;
+        conversationProjectId = projectId;
+        emit conversationChanged();
+    }
 
 signals:
     void changed();
+    void conversationChanged();
 
 private:
     QString m_generatingConversationId;
@@ -270,6 +329,37 @@ QQuickItem *findText(QQuickItem *root, const QString &text)
     for (QQuickItem *item : all)
     {
         if (item->property("text").toString() == text)
+        {
+            return item;
+        }
+    }
+    return nullptr;
+}
+
+// True when the item and every ancestor up to the window would render. A
+// hidden ListView keeps its delegates, so their own flag is not enough.
+bool effectivelyVisible(QQuickItem *item)
+{
+    for (QQuickItem *cur = item; cur; cur = cur->parentItem())
+    {
+        if (!cur->isVisible())
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The project row carrying the given id. Only the project delegate has both
+// a name and a projectId; chat rows carry a projectId too.
+QQuickItem *findProjectRow(QQuickItem *root, const QString &projectId)
+{
+    QList<QQuickItem *> all;
+    collectItems(root, &all);
+    for (QQuickItem *item : all)
+    {
+        if (item->property("name").isValid()
+            && item->property("projectId").toString() == projectId)
         {
             return item;
         }
@@ -465,6 +555,246 @@ private slots:
         QTest::mouseMove(window, QPoint(8, 8));
         QTest::qWait(150);
         QVERIFY(!closeItem->isVisible());
+    }
+
+    // Opening a chat that belongs to a project reveals the project in the
+    // sidebar and lists the chat under its name, star and delete included.
+    void openingProjectChatExpandsItsProject()
+    {
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("Sidebar\\.qml")));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString moduleDir = dir.filePath(QStringLiteral("Shammy"));
+        QVERIFY(prepareModule(moduleDir));
+
+        ConvModel conversations;
+        conversations.rows = {
+            {QStringLiteral("gen"), QStringLiteral("Current chat"), false, QString()},
+        };
+        ConvModel favorites;
+        ConvModel expandedChats;
+        expandedChats.rows = {
+            {QStringLiteral("pchat"), QStringLiteral("Project chat"), true, QStringLiteral("p1")},
+        };
+        ProjectModel projectsModel;
+        projectsModel.rows = {
+            {QStringLiteral("p1"), QStringLiteral("Alpha")},
+        };
+
+        StubChat chat;
+        chat.conversations = &conversations;
+        chat.favorites = &favorites;
+        chat.expandedProjectChats = &expandedChats;
+        StubProjects projects;
+        projects.projects = &projectsModel;
+        StubSettings settings;
+
+        QQmlEngine engine;
+        engine.addImportPath(dir.path());
+        engine.rootContext()->setContextProperty(QStringLiteral("chat"), &chat);
+        engine.rootContext()->setContextProperty(QStringLiteral("projects"), &projects);
+        engine.rootContext()->setContextProperty(QStringLiteral("settings"), &settings);
+
+        QQmlComponent component(&engine);
+        component.setData(kDocument, QUrl());
+        QVERIFY2(!component.isError(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        QQuickItem *content = window->contentItem();
+        // The section starts closed.
+        QQuickItem *alpha = findText(content, QStringLiteral("Alpha"));
+        QVERIFY2(alpha == nullptr || !effectivelyVisible(alpha),
+                 "projects section opened without being asked");
+
+        // Opening the project chat forces the section open and fills the
+        // sublist from the expanded-project model.
+        chat.openAs(QStringLiteral("pchat"), QStringLiteral("p1"));
+        const auto alphaShown = [&]() {
+            QQuickItem *a = findText(content, QStringLiteral("Alpha"));
+            return a != nullptr && effectivelyVisible(a);
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(alphaShown(), 2000);
+        QCOMPARE(chat.lastSetExpandedProject, QStringLiteral("p1"));
+
+        QQuickItem *chatTitle = findText(content, QStringLiteral("Project chat"));
+        QVERIFY2(chatTitle, "the opened chat is missing from the sublist");
+        QQuickItem *subRow = chatTitle->parentItem();
+        QVERIFY(subRow);
+        QVERIFY(effectivelyVisible(subRow));
+
+        // A pinned row shows its ★ without hover, like every other list.
+        QQuickItem *star = findText(subRow, QStringLiteral("★"));
+        QVERIFY2(star, "the sublist row lost its star control");
+        QVERIFY(star->isVisible());
+
+        // Hovering the sublist row reveals the × too.
+        QTest::mouseMove(window, scenePoint(subRow, 20, subRow->height() / 2.0));
+        QTRY_VERIFY_WITH_TIMEOUT(findText(subRow, QStringLiteral("×")) != nullptr, 2000);
+        QQuickItem *close = findText(subRow, QStringLiteral("×"));
+        QVERIFY(close->isVisible());
+        QTRY_VERIFY(close->width() > 1);
+
+        // The caret zone (left edge) collapses the sublist again.
+        QQuickItem *projRow = findProjectRow(content, QStringLiteral("p1"));
+        QVERIFY(projRow);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          scenePoint(projRow, 9, 15));
+        QCOMPARE(chat.lastSetExpandedProject, QString());
+        const auto sublistHidden = [&]() {
+            QQuickItem *t = findText(content, QStringLiteral("Project chat"));
+            return t == nullptr || !effectivelyVisible(t);
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(sublistHidden(), 2000);
+
+        // Clicking the caret again re-expands it.
+        projRow = findProjectRow(content, QStringLiteral("p1"));
+        QVERIFY(projRow);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          scenePoint(projRow, 9, 15));
+        QCOMPARE(chat.lastSetExpandedProject, QStringLiteral("p1"));
+        QTRY_VERIFY_WITH_TIMEOUT(!sublistHidden(), 2000);
+
+        // Re-opening the same project chat after a manual collapse reveals
+        // it again; opening it while already expanded is a no-op.
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          scenePoint(findProjectRow(content, QStringLiteral("p1")), 9, 15));
+        QCOMPARE(chat.lastSetExpandedProject, QString());
+        chat.openAs(QStringLiteral("pchat"), QStringLiteral("p1"));
+        QTRY_VERIFY_WITH_TIMEOUT(!sublistHidden(), 2000);
+        QCOMPARE(chat.lastSetExpandedProject, QStringLiteral("p1"));
+        chat.openAs(QStringLiteral("pchat"), QStringLiteral("p1"));
+        QTest::qWait(150);
+        QVERIFY(!sublistHidden());
+    }
+
+    // A chat without a project never forces the section open.
+    void plainChatLeavesProjectsClosed()
+    {
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("Sidebar\\.qml")));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString moduleDir = dir.filePath(QStringLiteral("Shammy"));
+        QVERIFY(prepareModule(moduleDir));
+
+        ConvModel conversations;
+        conversations.rows = {
+            {QStringLiteral("gen"), QStringLiteral("Current chat"), false, QString()},
+        };
+        ConvModel favorites;
+        ConvModel expandedChats;
+        ProjectModel projectsModel;
+        projectsModel.rows = {
+            {QStringLiteral("p1"), QStringLiteral("Alpha")},
+        };
+
+        StubChat chat;
+        chat.conversations = &conversations;
+        chat.favorites = &favorites;
+        chat.expandedProjectChats = &expandedChats;
+        StubProjects projects;
+        projects.projects = &projectsModel;
+        StubSettings settings;
+
+        QQmlEngine engine;
+        engine.addImportPath(dir.path());
+        engine.rootContext()->setContextProperty(QStringLiteral("chat"), &chat);
+        engine.rootContext()->setContextProperty(QStringLiteral("projects"), &projects);
+        engine.rootContext()->setContextProperty(QStringLiteral("settings"), &settings);
+
+        QQmlComponent component(&engine);
+        component.setData(kDocument, QUrl());
+        QVERIFY2(!component.isError(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        chat.openAs(QStringLiteral("gen"), QString());
+        QTest::qWait(250);
+        QVERIFY(chat.lastSetExpandedProject.isEmpty());
+        QQuickItem *alpha = findText(window->contentItem(), QStringLiteral("Alpha"));
+        QVERIFY2(alpha == nullptr || !effectivelyVisible(alpha),
+                 "a plain chat opened the projects section");
+    }
+
+    // Opening a chat of another project moves the expansion over; the
+    // accordion keeps only one sublist open.
+    void openingAnotherProjectChatMovesExpansion()
+    {
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("Sidebar\\.qml")));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString moduleDir = dir.filePath(QStringLiteral("Shammy"));
+        QVERIFY(prepareModule(moduleDir));
+
+        ConvModel conversations;
+        conversations.rows = {
+            {QStringLiteral("gen"), QStringLiteral("Current chat"), false, QString()},
+        };
+        ConvModel favorites;
+        ConvModel expandedChats;
+        expandedChats.rows = {
+            {QStringLiteral("pchat"), QStringLiteral("Project chat"), false, QStringLiteral("p1")},
+        };
+        ProjectModel projectsModel;
+        projectsModel.rows = {
+            {QStringLiteral("p1"), QStringLiteral("Alpha")},
+            {QStringLiteral("p2"), QStringLiteral("Beta")},
+        };
+
+        StubChat chat;
+        chat.conversations = &conversations;
+        chat.favorites = &favorites;
+        chat.expandedProjectChats = &expandedChats;
+        StubProjects projects;
+        projects.projects = &projectsModel;
+        StubSettings settings;
+
+        QQmlEngine engine;
+        engine.addImportPath(dir.path());
+        engine.rootContext()->setContextProperty(QStringLiteral("chat"), &chat);
+        engine.rootContext()->setContextProperty(QStringLiteral("projects"), &projects);
+        engine.rootContext()->setContextProperty(QStringLiteral("settings"), &settings);
+
+        QQmlComponent component(&engine);
+        component.setData(kDocument, QUrl());
+        QVERIFY2(!component.isError(), qPrintable(component.errorString()));
+        std::unique_ptr<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(root.get());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        QQuickItem *content = window->contentItem();
+        chat.openAs(QStringLiteral("pchat"), QStringLiteral("p1"));
+        const auto alphaExpanded = [&]() {
+            QQuickItem *a = findProjectRow(content, QStringLiteral("p1"));
+            return a != nullptr && a->property("expanded").toBool();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(alphaExpanded(), 2000);
+
+        // A chat of the second project: Alpha folds, Beta unfolds.
+        chat.openAs(QStringLiteral("pchat"), QStringLiteral("p2"));
+        QCOMPARE(chat.lastSetExpandedProject, QStringLiteral("p2"));
+        const auto betaExpanded = [&]() {
+            QQuickItem *b = findProjectRow(content, QStringLiteral("p2"));
+            return b != nullptr && b->property("expanded").toBool();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(betaExpanded(), 2000);
+        QQuickItem *alphaRow = findProjectRow(content, QStringLiteral("p1"));
+        QVERIFY(alphaRow);
+        QVERIFY(!alphaRow->property("expanded").toBool());
     }
 };
 

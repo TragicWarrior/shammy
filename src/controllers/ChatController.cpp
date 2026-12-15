@@ -494,6 +494,16 @@ QString ChatController::conversationProjectName() const
     return m_store->project(c.projectId).name;
 }
 
+QString ChatController::conversationProjectId() const
+{
+    if (m_private || m_convId.isEmpty())
+    {
+        return {};
+    }
+    const Conversation c = m_store->conversation(m_convId);
+    return c.projectId;
+}
+
 void ChatController::reloadHistory()
 {
     // Sidebar history is always global — it is not scoped to the open project.
@@ -542,6 +552,28 @@ void ChatController::reloadHistory()
     }
     m_projectFavorites.setItems(pfav);
     m_projectConversations.setItems(prest);
+
+    // The sidebar lists the expanded project's chats under its name.
+    QList<Conversation> expanded;
+    if (!m_sidebarProjectId.isEmpty())
+    {
+        expanded = m_store->conversations(m_sidebarProjectId);
+    }
+    m_expandedProjectChats.setItems(expanded);
+}
+
+void ChatController::setExpandedProject(const QString &projectId)
+{
+    if (m_sidebarProjectId == projectId)
+        return;
+    m_sidebarProjectId = projectId;
+    if (projectId.isEmpty())
+    {
+        // Collapsing needs no query; just empty the sublist.
+        m_expandedProjectChats.setItems({});
+        return;
+    }
+    reloadHistory();
 }
 
 void ChatController::setError(const QString &s)

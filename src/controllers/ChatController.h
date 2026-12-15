@@ -42,11 +42,15 @@ class ChatController : public QObject
     Q_PROPERTY(ConversationListModel *favorites READ favorites CONSTANT)
     Q_PROPERTY(ConversationListModel *projectConversations READ projectConversations CONSTANT)
     Q_PROPERTY(ConversationListModel *projectFavorites READ projectFavorites CONSTANT)
+    // The chats of the project the sidebar has expanded, listed under its name.
+    Q_PROPERTY(ConversationListModel *expandedProjectChats READ expandedProjectChats CONSTANT)
     Q_PROPERTY(bool privateSession READ privateSession NOTIFY conversationChanged)
     Q_PROPERTY(ArtifactListModel *artifacts READ artifacts CONSTANT)
     Q_PROPERTY(bool streaming READ streaming NOTIFY streamingChanged)
     Q_PROPERTY(QString conversationId READ conversationId NOTIFY conversationChanged)
     Q_PROPERTY(QString conversationProjectName READ conversationProjectName NOTIFY conversationChanged)
+    // The project the current chat belongs to; empty for a plain or private chat.
+    Q_PROPERTY(QString conversationProjectId READ conversationProjectId NOTIFY conversationChanged)
     Q_PROPERTY(QString generatingConversationId READ generatingConversationId NOTIFY generatingConversationChanged)
     Q_PROPERTY(QString errorBanner READ errorBanner NOTIFY errorBannerChanged)
     Q_PROPERTY(QString composerText READ composerText WRITE setComposerText NOTIFY composerTextChanged)
@@ -113,6 +117,7 @@ public:
     ConversationListModel *favorites() { return &m_favorites; }
     ConversationListModel *projectConversations() { return &m_projectConversations; }
     ConversationListModel *projectFavorites() { return &m_projectFavorites; }
+    ConversationListModel *expandedProjectChats() { return &m_expandedProjectChats; }
     bool privateSession() const { return m_private; }
     ArtifactListModel *artifacts() { return &m_artifacts; }
     int artifactsRevision() const { return m_artifactsRevision; }
@@ -120,6 +125,7 @@ public:
     bool streaming() const { return m_streaming; }
     QString conversationId() const { return m_convId; }
     QString conversationProjectName() const;
+    QString conversationProjectId() const;
     QString generatingConversationId() const { return m_genConvId; }
     QString errorBanner() const { return m_errorBanner; }
     QString composerText() const { return m_composer; }
@@ -194,6 +200,10 @@ public:
     Q_INVOKABLE void deleteConversation(const QString &id);
     Q_INVOKABLE void togglePin(const QString &id);
     Q_INVOKABLE void moveToProject(const QString &id, const QString &projectId);
+    // The project whose chats expandedProjectChats() lists; empty when the
+    // sidebar has none expanded. The sidebar calls this when its expanded
+    // project changes; reloadHistory() keeps the list current.
+    Q_INVOKABLE void setExpandedProject(const QString &projectId);
     Q_INVOKABLE void resolvePermission(const QString &decision);
     Q_INVOKABLE void openArtifact(const QString &identifier);
     Q_INVOKABLE QVariantList artifactsForMessage(const QString &messageId) const;
@@ -377,6 +387,9 @@ private:
     ConversationListModel m_favorites;
     ConversationListModel m_projectConversations;
     ConversationListModel m_projectFavorites;
+    ConversationListModel m_expandedProjectChats;
+    // The project the sidebar has expanded in its Projects section.
+    QString m_sidebarProjectId;
     ArtifactListModel m_artifacts;
     QHash<QString, QVariantList> m_artifactsByMessage;
     Artifact m_currentArtifact;

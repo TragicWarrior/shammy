@@ -10,6 +10,8 @@ Rectangle {
     property bool favoritesOpen: false
     property bool chatsOpen: false
     property bool navReady: false
+    // The one project whose chats are listed under its name; empty when none.
+    property string expandedProjectId: ""
     readonly property int favoritesListHeight: {
         if (!favoritesOpen || favList.count <= 0)
             return 0
@@ -22,6 +24,13 @@ Rectangle {
         settings.navProjectsOpen = projectsOpen
         settings.navFavoritesOpen = favoritesOpen
         settings.navChatsOpen = chatsOpen
+    }
+
+    // Accordion: expanding one project collapses the previous one's sublist.
+    function toggleProjectExpanded(id) {
+        const next = expandedProjectId === id ? "" : id
+        chat.setExpandedProject(next)
+        expandedProjectId = next
     }
 
     Component.onCompleted: {
@@ -41,6 +50,22 @@ Rectangle {
         target: settings
         function onRememberNavigatorStateChanged() {
             persistNav()
+        }
+    }
+
+    Connections {
+        target: chat
+        // Opening a chat that belongs to a project reveals it under that
+        // project's name. A plain or private chat leaves the section alone.
+        function onConversationChanged() {
+            const pid = chat.conversationProjectId
+            if (!pid.length)
+                return
+            if (root.projectsOpen && pid === root.expandedProjectId)
+                return
+            root.projectsOpen = true
+            chat.setExpandedProject(pid)
+            root.expandedProjectId = pid
         }
     }
 
@@ -229,7 +254,16 @@ Rectangle {
                     Layout.fillWidth: true
                     Layout.fillHeight: false
                     Layout.alignment: Qt.AlignTop
-                    Layout.preferredHeight: root.projectsOpen ? count * 32 : 0
+                    // Rows are 30 px with 2 px spacing. An expanded project
+                    // adds its chat sublist below the name: 38 px rows with
+                    // 1 px spacing, plus the 2 px gap under the header.
+                    Layout.preferredHeight: {
+                        if (!root.projectsOpen)
+                            return 0
+                        const chats = root.expandedProjectId.length
+                            ? chat.expandedProjectChats.count : 0
+                        return count * 32 + (chats > 0 ? chats * 39 - 1 : 0)
+                    }
                     Layout.maximumHeight: {
                         if (!root.projectsOpen)
                             return 0
@@ -247,25 +281,48 @@ Rectangle {
                     model: projects.projects
                     spacing: 2
                     delegate: Rectangle {
+                        id: projRow
                         required property string projectId
                         required property string name
+                        readonly property bool expanded: root.expandedProjectId === projectId
                         width: ListView.view.width
-                        height: 30
+                        height: expanded ? 32 + projChatList.height : 30
                         radius: 8
                         color: {
                             if (projects.currentProjectId === projectId)
                                 return Theme.selected
                             return projHover.containsMouse ? Theme.hover : "transparent"
                         }
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
+                        Item {
+                            id: projHead
                             anchors.left: parent.left
-                            anchors.leftMargin: 10
-                            text: name
-                            color: Theme.text
-                            elide: Text.ElideRight
-                            width: parent.width - 16
-                            font.pixelSize: 13
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            height: 30
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.left: projCaret.right
+                                anchors.leftMargin: 2
+                                anchors.right: parent.right
+                                anchors.rightMargin: 8
+                                text: name
+                                color: Theme.text
+                                elide: Text.ElideRight
+                                font.pixelSize: 13
+                            }
+                            // The caret only shows state; the click zone lives
+                            // in projHover below, so the row stays one target.
+                            Text {
+                                id: projCaret
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.left: parent.left
+                                anchors.leftMargin: 4
+                                width: 14
+                                horizontalAlignment: Text.AlignHCenter
+                                text: projRow.expanded ? "▾" : "▸"
+                                color: Theme.muted
+                                font.pixelSize: 10
+                            }
                         }
                         MouseArea {
                             id: projHover
@@ -276,9 +333,28 @@ Rectangle {
                             onClicked: function(mouse) {
                                 if (mouse.button === Qt.RightButton)
                                     projMenu.popup()
+                                else if (mouse.x <= 18)
+                                    root.toggleProjectExpanded(projectId)
                                 else
                                     projects.openProject(projectId)
                             }
+                        }
+                        // The chats of the expanded project, with the same
+                        // star and delete controls as the lists below.
+                        ListView {
+                            id: projChatList
+                            visible: projRow.expanded
+                            anchors.top: projHead.bottom
+                            anchors.left: parent.left
+                            anchors.leftMargin: 16
+                            anchors.right: parent.right
+                            anchors.rightMargin: 4
+                            height: count > 0 ? count * 39 - 1 : 0
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+                            model: chat.expandedProjectChats
+                            spacing: 1
+                            delegate: chatRow
                         }
                         ThemedMenu {
                             id: projMenu

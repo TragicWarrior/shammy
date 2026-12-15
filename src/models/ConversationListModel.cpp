@@ -52,7 +52,10 @@ QVariant ConversationListModel::data(const QModelIndex &index, int role) const
 
 void ConversationListModel::setItems(const QList<Conversation> &items)
 {
+    const int before = m_items.size();
     beginResetModel();
     m_items = items;
     endResetModel();
+    if (before != m_items.size())
+        emit countChanged();
 }
