@@ -160,6 +160,26 @@ private slots:
         QCOMPARE(p.tail.at(2).role, QString("tool"));
     }
 
+    void planForAPreSendKeepsTheNewMessage()
+    {
+        // The pre-send gate plans after the new user message is appended. With
+        // the automatic keep of two user turns, the tail holds the second-newest
+        // exchange plus the new message, so the prompt survives the summary.
+        QVector<ChatMessage> msgs;
+        msgs.append(msg(QStringLiteral("user"), QStringLiteral("old one")));
+        msgs.append(msg(QStringLiteral("assistant"), QStringLiteral("a1")));
+        msgs.append(msg(QStringLiteral("user"), QStringLiteral("old two")));
+        msgs.append(msg(QStringLiteral("assistant"), QStringLiteral("a2")));
+        msgs.append(msg(QStringLiteral("user"), QStringLiteral("the new prompt")));
+        const auto p = Compact::plan(msgs);
+        QVERIFY(p.canCompact());
+        QCOMPARE(p.summarized.size(), 2);
+        QCOMPARE(p.summarized.at(0).content, QString("old one"));
+        QCOMPARE(p.tail.size(), 3);
+        QCOMPARE(p.tail.at(0).content, QString("old two"));
+        QCOMPARE(p.tail.last().content, QString("the new prompt"));
+    }
+
     void transcriptAndRequest()
     {
         QVector<ChatMessage> msgs;

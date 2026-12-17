@@ -506,6 +506,43 @@ QString systemText(const QJsonObject &request)
     return msgs.isEmpty() ? QString() : msgs.at(0).toObject().value(QStringLiteral("content")).toString();
 }
 
+// A stored, import-shaped chat: turns on disk, no server token total, and the
+// character estimate puts the history over a 512-token window. Returns the
+// conversation id; the chat is left opened on it.
+QString seedOverWindowChat(Fixture &f)
+{
+    Conversation c;
+    c.id = newId();
+    c.title = QStringLiteral("imported");
+    c.createdAt = c.updatedAt = nowMs();
+    f.store.upsertConversation(c);
+    const QString old = QStringLiteral("IMPORTED-OLD") + QString(2000, QLatin1Char('x'));
+    const struct
+    {
+        const char *role;
+        QString content;
+        qint64 at;
+    }
+        rows[] = {
+            {"user", old, 1},
+            {"assistant", QStringLiteral("IMPORTED-ANSWER"), 2},
+            {"user", QStringLiteral("second question"), 3},
+            {"assistant", QStringLiteral("second answer"), 4},
+        };
+    for (const auto &r : rows)
+    {
+        Message m;
+        m.id = newId();
+        m.conversationId = c.id;
+        m.role = QString::fromLatin1(r.role);
+        m.content = r.content;
+        m.createdAt = r.at;
+        f.store.upsertMessage(m);
+    }
+    f.chat->openConversation(c.id);
+    return c.id;
+}
+
 // For the command and skill tests.
 struct ToolsOn
 {
@@ -1829,6 +1866,142 @@ private slots:
                 sawA = true;
         }
         QVERIFY(!sawA);
+    }
+
+    // -- Pre-send compaction: an over-window chat summarizes before the prompt goes out
+
+    void preSendCompactHoldsThePromptUntilTheSummaryIsStored()
+    {
+        // The summary request is held so the test can prove the completion for
+        // the new prompt does not leave before the summary is applied.
+        Fixture f([](int, const QJsonObject &body)
+                  {
+                      if (!body.value(QStringLiteral("stream")).toBool(true))
+                          return FakeOpenAi::hold();
+                      return FakeOpenAi::text(QStringLiteral("the reply"));
+                  });
+        QVERIFY(f.ok);
+        f.settings->setContextSize(512);
+        const QString conv = seedOverWindowChat(f);
+
+        f.chat->setComposerText(QStringLiteral("the new prompt"));
+        QVERIFY(f.chat->send());
+        QVERIFY(f.chat->compacting());
+
+        // The summary is the only request: it summarizes the older turns, so
+        // the new prompt is not in it, and no completion has gone out.
+        QVERIFY(waitFor([&]() { return f.ai.requests.size() == 1; }));
+        QVERIFY(!f.ai.requests.at(0).value(QStringLiteral("stream")).toBool(true));
+        QVERIFY(userTexts(f.ai.requests.at(0)).join(QLatin1Char('\n'))
+                    .contains(QLatin1String("IMPORTED-OLD")));
+        QTest::qWait(100);
+        QCOMPARE(f.ai.requests.size(), 1);
+        QVERIFY(!f.chat->streaming());
+
+        f.ai.releaseHeld(QStringLiteral("SUMMARY-OF-EARLIER"));
+        QVERIFY(waitFor([&]() { return f.ai.requests.size() == 2 && !f.chat->streaming(); }));
+
+        // The completion for the prompt went out only after the summary was
+        // stored: the summary leads the system prompt, the kept turns and the
+        // new prompt are in the request.
+        const QJsonObject &completion = f.ai.requests.at(1);
+        QVERIFY(completion.value(QStringLiteral("stream")).toBool(true));
+        QVERIFY(systemText(completion).contains(QLatin1String("SUMMARY-OF-EARLIER")));
+        QCOMPARE(userTexts(completion),
+                 (QStringList{QStringLiteral("second question"), QStringLiteral("the new prompt")}));
+
+        const auto stored = f.store.messages(conv);
+        QCOMPARE(stored.size(), 5);
+        QCOMPARE(stored.at(0).role, QStringLiteral("system"));
+        QVERIFY(stored.at(0).content.contains(QLatin1String("SUMMARY-OF-EARLIER")));
+        bool sawPrompt = false;
+        for (const Message &m : stored)
+        {
+            if (m.content == QLatin1String("the new prompt"))
+                sawPrompt = true;
+            QVERIFY(!m.content.contains(QLatin1String("IMPORTED-OLD")));
+        }
+        QVERIFY(sawPrompt);
+        QCOMPARE(f.chat->messages()->all().last().content, QStringLiteral("the reply"));
+    }
+
+    void preSendCompactCutShortStillSendsThePrompt()
+    {
+        // The pre-send summary comes back cut short (finish_reason "length").
+        // The reply for the prompt still goes out against the full history;
+        // the automatic compaction that follows the reply then succeeds.
+        Fixture f([](int i, const QJsonObject &body)
+                  {
+                      if (!body.value(QStringLiteral("stream")).toBool(true))
+                      {
+                          if (i > 0)
+                              return FakeOpenAi::text(QStringLiteral("SUMMARY-OF-EARLIER"));
+                          FakeOpenAi::Reply r = FakeOpenAi::text(QStringLiteral("PARTIAL-SUMMARY"));
+                          r.finishReason = QStringLiteral("length");
+                          return r;
+                      }
+                      return FakeOpenAi::text(QStringLiteral("the reply"));
+                  });
+        QVERIFY(f.ok);
+        f.settings->setContextSize(512);
+        const QString conv = seedOverWindowChat(f);
+
+        f.chat->setComposerText(QStringLiteral("the new prompt"));
+        QVERIFY(f.chat->send());
+        QVERIFY(waitFor([&]() { return f.chat->compactStatus().contains(QLatin1String("cut short")); }));
+        // The summary was not applied, but the prompt is not dropped either:
+        // the completion goes out with every stored turn plus the new prompt.
+        QVERIFY(waitFor([&]() { return f.ai.requests.size() >= 2; }));
+        QVERIFY(f.ai.requests.at(1).value(QStringLiteral("stream")).toBool(true));
+        const auto user = userTexts(f.ai.requests.at(1));
+        QCOMPARE(user.size(), 3);
+        QVERIFY(user.at(0).contains(QLatin1String("IMPORTED-OLD")));
+        QCOMPARE(user.at(2), QStringLiteral("the new prompt"));
+
+        // Once everything settles, the post-reply compaction has been applied.
+        QVERIFY(waitFor([&]()
+                        {
+                            return f.ai.requests.size() == 3 && !f.chat->compacting()
+                                   && !f.chat->streaming()
+                                   && f.chat->compactStatus().startsWith(QLatin1String("Compacted"));
+                        }));
+        const auto stored = f.store.messages(conv);
+        QCOMPARE(stored.size(), 5);
+        QCOMPARE(stored.at(0).role, QStringLiteral("system"));
+        QVERIFY(stored.at(0).content.contains(QLatin1String("SUMMARY-OF-EARLIER")));
+        bool sawPrompt = false;
+        for (const Message &m : stored)
+        {
+            if (m.content == QLatin1String("the new prompt"))
+                sawPrompt = true;
+        }
+        QVERIFY(sawPrompt);
+    }
+
+    void stoppingPreSendCompactDropsThePrompt()
+    {
+        Fixture f([](int, const QJsonObject &body)
+                  {
+                      if (!body.value(QStringLiteral("stream")).toBool(true))
+                          return FakeOpenAi::hold();
+                      return FakeOpenAi::text(QStringLiteral("the reply"));
+                  });
+        QVERIFY(f.ok);
+        f.settings->setContextSize(512);
+        const QString conv = seedOverWindowChat(f);
+
+        f.chat->setComposerText(QStringLiteral("the new prompt"));
+        QVERIFY(f.chat->send());
+        QVERIFY(waitFor([&]() { return f.ai.requests.size() == 1; }));
+        f.chat->stop();
+        QVERIFY(!f.chat->compacting());
+        QCOMPARE(f.chat->compactStatus(), QStringLiteral("Compaction cancelled."));
+        // Stopping ends the whole exchange: no completion goes out, and the
+        // stored prompt stays without a reply.
+        QTest::qWait(100);
+        QCOMPARE(f.ai.requests.size(), 1);
+        QVERIFY(!f.chat->streaming());
+        QVERIFY(f.store.messages(conv).last().content == QLatin1String("the new prompt"));
     }
 
     void compactKeepsTheArtifactOnTheSummary()

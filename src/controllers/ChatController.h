@@ -338,6 +338,8 @@ private:
     void onCompactCompleted(const QString &text, const QString &finishReason);
     void onCompactFailed(const QString &err);
     void finishCompacting();
+    // Sends the prompt that send() held back while the pre-send compaction ran.
+    void resumePendingSend();
     void setCompactStatus(const QString &s);
     bool eventFilter(QObject *watched, QEvent *event) override;
     void setFileDropHover(bool v);
@@ -493,6 +495,11 @@ private:
     QString m_tpsConvId;
     QString m_tpsShown;
     bool m_compacting = false;
+    // Set by send() when the chat is already over the window before the prompt
+    // goes out: the user message is stored, compaction runs first, and the
+    // generation starts once the summary is applied. Cleared by resume, stop
+    // and a failed compact, or when the chat moves on.
+    bool m_pendingSend = false;
     bool m_autoCompact = false;
     bool m_suppressAutoCompact = false;
     // Automatic compacts since the last user send. The first keeps two user
