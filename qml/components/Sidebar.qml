@@ -310,8 +310,8 @@ Rectangle {
                                 elide: Text.ElideRight
                                 font.pixelSize: 13
                             }
-                            // The caret only shows state; the click zone lives
-                            // in projHover below, so the row stays one target.
+                            // The caret only shows state. The click zone is the
+                            // header, not the chats, so their hover is not stolen.
                             Text {
                                 id: projCaret
                                 anchors.verticalCenter: parent.verticalCenter
@@ -326,7 +326,7 @@ Rectangle {
                         }
                         MouseArea {
                             id: projHover
-                            anchors.fill: parent
+                            anchors.fill: projHead
                             hoverEnabled: true
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                             cursorShape: Qt.PointingHandCursor
@@ -343,6 +343,7 @@ Rectangle {
                         // star and delete controls as the lists below.
                         ListView {
                             id: projChatList
+                            property bool nestedChats: true
                             visible: projRow.expanded
                             anchors.top: projHead.bottom
                             anchors.left: parent.left
@@ -407,6 +408,7 @@ Rectangle {
 
                 ListView {
                     id: favList
+                    property bool nestedChats: false
                     visible: root.favoritesOpen && count > 0
                     Layout.fillWidth: true
                     Layout.fillHeight: false
@@ -455,6 +457,7 @@ Rectangle {
                 }
 
                 ListView {
+                    property bool nestedChats: false
                     visible: root.chatsOpen
                     Layout.fillWidth: true
                     Layout.fillHeight: root.chatsOpen
@@ -723,10 +726,16 @@ Rectangle {
             width: ListView.view ? ListView.view.width : 200
             height: 38
             radius: 8
+            // The × has its own hover. Count it or the row highlight drops
+            // the moment the pointer reaches the control, then comes back.
+            readonly property bool rowHot: convHover.containsMouse || delHover.containsMouse
             color: {
                 if (chat.conversationId === conversationId)
                     return Theme.selected
-                return convHover.containsMouse ? Theme.hover : "transparent"
+                if (!rowHot)
+                    return "transparent"
+                const nest = ListView.view && ListView.view.nestedChats
+                return nest ? Theme.hoverDeep : Theme.hover
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
@@ -745,8 +754,12 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.right: genSpinner.visible ? genSpinner.left : delBtn.left
                 anchors.rightMargin: 6
-                visible: convHover.containsMouse || pinned
-                width: visible ? 16 : 0
+                visible: rowHot || pinned
+                // Same trap as the ×: a width binding that reads the hover
+                // which the width then moves will flicker.
+                width: 0
+                Component.onCompleted: width = visible ? 16 : 0
+                onVisibleChanged: width = visible ? 16 : 0
                 horizontalAlignment: Text.AlignHCenter
                 text: pinned ? "★" : "☆"
                 color: pinned ? Theme.text : Theme.muted
@@ -764,7 +777,7 @@ Rectangle {
                 id: genSpinner
                 visible: chat.generatingConversationId.length > 0
                          && chat.generatingConversationId === conversationId
-                         && !convHover.containsMouse
+                         && !rowHot
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.right: parent.right
                 anchors.rightMargin: 8
@@ -790,7 +803,7 @@ Rectangle {
                 anchors.rightMargin: 8
                 // The × sits above the row, so its own hover has to count or the
                 // row's leave hides it and the spinner flips it back.
-                visible: convHover.containsMouse || delHover.containsMouse
+                visible: rowHot
                 // width used to be `visible ? implicitWidth : 0`. delHover fills
                 // this text, so that binding reads containsMouse while writing
                 // the width containsMouse depends on, and Qt reports a loop.

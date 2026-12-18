@@ -1,3 +1,14 @@
+shammy (0.18.0-1) unstable; urgency=medium
+
+  * Opening a chat that belongs to a project expands that project in the
+    sidebar, where the chat can be starred or deleted.
+  * A chat that is already over the model's context window is compacted
+    before the new prompt is sent.
+  * Chats nested under an expanded project highlight in a darker gray, so
+    the row under the pointer stays visible.
+
+ -- Bryan Christ <bryan.christ@gmail.com>  Thu, 17 Dec 2026 21:20:40 -0600
+
 shammy (0.17.1-1) unstable; urgency=medium
 
   * Fenced code blocks are coloured: comments, strings, numbers, and
