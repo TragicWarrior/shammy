@@ -9,6 +9,9 @@ QtObject {
     readonly property color sidebar: dark ? "#171717" : "#f9f9f9"
     readonly property color panel: dark ? "#2f2f2f" : "#f4f4f4"
     readonly property color hover: dark ? "#2a2a2a" : "#ececec"
+    // Chats nested under an expanded project sit on hover/selected, so the
+    // ordinary hover colour vanishes into that fill.
+    readonly property color hoverDeep: dark ? "#202020" : "#d8d8d8"
     readonly property color selected: dark ? "#2f2f2f" : "#e8e8e8"
     readonly property color selection: dark ? "#5a5a5a" : "#c8c8c8"
     readonly property color composer: dark ? "#303030" : "#ffffff"
