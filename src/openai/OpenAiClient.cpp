@@ -314,6 +314,43 @@ void OpenAiClient::detectOllama(const QString &baseUrl, const QString &apiKey, c
     });
 }
 
+void OpenAiClient::probeSlots(const QString &backendId, const QString &baseUrl, const QString &apiKey)
+{
+    if (backendId.isEmpty() || baseUrl.trimmed().isEmpty())
+    {
+        emit slotsProbed(backendId, SlotUnknown);
+        return;
+    }
+    QNetworkRequest nreq(llamaSlotsUrl(baseUrl));
+    applyAuth(&nreq, apiKey, {});
+    nreq.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+    nreq.setTransferTimeout(5000);
+    QNetworkReply *reply = m_nam.get(nreq);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, backendId]()
+    {
+        reply->deleteLater();
+        SlotStatus status = SlotUnknown;
+        if (reply->error() == QNetworkReply::NoError)
+        {
+            status = SlotFree;
+        }
+        else
+        {
+            // A refusal still carries its status: 503 is busy, 501 no slots.
+            const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            if (code == 503)
+            {
+                status = SlotBusy;
+            }
+            else if (code == 501)
+            {
+                status = SlotDisabled;
+            }
+        }
+        emit slotsProbed(backendId, status);
+    });
+}
+
 void OpenAiClient::abort()
 {
     abortInternal(true);

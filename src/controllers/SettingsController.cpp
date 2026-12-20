@@ -40,6 +40,7 @@ SettingsController::SettingsController(Store *store, OpenAiClient *client, QObje
     m_enableArtifacts = m_qs.value(QStringLiteral("enableArtifacts"), true).toBool();
     m_includeLocalTime = m_qs.value(QStringLiteral("includeLocalTime"), true).toBool();
     m_shellEnabled = m_qs.value(QStringLiteral("shellEnabled"), false).toBool();
+    m_suggestFreeBackend = m_qs.value(QStringLiteral("suggestFreeBackend"), true).toBool();
     m_officeBinaryPath = m_qs.value(QStringLiteral("officeBinaryPath")).toString().trimmed();
     m_pdftotextBinaryPath = m_qs.value(QStringLiteral("pdftotextBinaryPath")).toString().trimmed();
     m_compactionThreshold = Compact::clampThreshold(
@@ -1019,6 +1020,41 @@ void SettingsController::setIncludeLocalTime(bool v)
 void SettingsController::setShellEnabled(bool v)
 {
     setBoolPref(&m_shellEnabled, QStringLiteral("shellEnabled"), v, &SettingsController::shellEnabledChanged);
+}
+
+void SettingsController::setSuggestFreeBackend(bool v)
+{
+    setBoolPref(&m_suggestFreeBackend, QStringLiteral("suggestFreeBackend"), v,
+                &SettingsController::suggestFreeBackendChanged);
+}
+
+QVariantList SettingsController::backendsListing(const QString &model, const QString &excludeId) const
+{
+    QVariantList out;
+    for (const Backend &b : m_store->backends())
+    {
+        if (!b.enabled || b.id == excludeId || m_ollamaBackends.contains(b.id))
+        {
+            continue;
+        }
+        if (!m_backendModels.value(b.id).contains(model))
+        {
+            continue;
+        }
+        out.append(QVariantMap{{QStringLiteral("backendId"), b.id},
+                               {QStringLiteral("label"), backendPickerLabel(b.id, model)}});
+    }
+    return out;
+}
+
+QString SettingsController::backendPickerLabel(const QString &backendId, const QString &model) const
+{
+    const Backend b = m_store->backend(backendId);
+    if (b.id.isEmpty())
+    {
+        return model;
+    }
+    return modelPickerLabel(b.name, b.baseUrl, model, hostnameFromHostsFile(QUrl(b.baseUrl).host()));
 }
 
 QString SettingsController::skillsFolder() const

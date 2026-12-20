@@ -131,6 +131,7 @@ set(QML_FILES
     qml/components/SelectableMarkdown.qml
     qml/components/TableBlock.qml
     qml/components/PermissionDialog.qml
+    qml/components/BackendSuggestDialog.qml
     qml/components/SettingsSheet.qml
     qml/components/ThemedMenu.qml
     qml/components/ThemedMenuItem.qml

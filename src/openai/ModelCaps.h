@@ -42,4 +42,7 @@ struct TemplateEfforts
 };
 TemplateEfforts templateEffortsFromLlamaProps(const QByteArray &json);
 QUrl llamaPropsUrl(const QString &baseUrl);
+// llama.cpp /slots with fail_on_no_slot: 200 when a slot is free, 503 when
+// every slot is busy, 501 when the server was built without slot support.
+QUrl llamaSlotsUrl(const QString &baseUrl);
 int loadedContextFromOllamaPs(const QByteArray &json, const QString &model);
