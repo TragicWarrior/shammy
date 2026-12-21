@@ -67,6 +67,10 @@ public:
     // What Ollama's /api/ps says is loaded; empty for a server without one (404).
     QByteArray psReply;
     int psRequests = 0;
+    // What GET /slots?fail_on_no_slot=1 answers: 200 a slot is free, 503 all
+    // busy, 501 no slot support, anything else an odd server.
+    int slotStatus = 200;
+    int slotRequests = 0;
 
     static Reply text(const QString &t) { return {Text, t, {}, {}}; }
     static Reply toolCall(const QString &name, const QString &args = QStringLiteral("{}"))
@@ -185,6 +189,18 @@ private:
         {
             ++psRequests;
             send(s, QStringLiteral("application/json"), psReply);
+            return;
+        }
+        if (requestLine.startsWith("GET") && requestLine.contains("/slots"))
+        {
+            ++slotRequests;
+            const QByteArray statusLine = slotStatus == 200   ? QByteArray("HTTP/1.1 200 OK")
+                                          : slotStatus == 503 ? QByteArray("HTTP/1.1 503 Service Unavailable")
+                                          : slotStatus == 501 ? QByteArray("HTTP/1.1 501 Not Implemented")
+                                                              : QByteArray("HTTP/1.1 404 Not Found");
+            s->write(statusLine + "\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+            s->flush();
+            s->disconnectFromHost();
             return;
         }
         if (!requestLine.contains("/chat/completions"))
@@ -411,6 +427,10 @@ struct Fixture
 {
     QTemporaryDir dir;
     FakeOpenAi ai;
+    // A second fake server, when the test hands the fixture a handler for it:
+    // backend[1] is enabled and points at it, so it can be offered as a
+    // server with a free slot.
+    std::unique_ptr<FakeOpenAi> ai2;
     Store store;
     OpenAiClient client;
     McpHost host;
@@ -421,7 +441,8 @@ struct Fixture
     QString goFile;
     bool ok = false;
 
-    explicit Fixture(FakeOpenAi::Handler handler, const QString &mcpTail = {})
+    explicit Fixture(FakeOpenAi::Handler handler, const QString &mcpTail = {},
+                     FakeOpenAi::Handler handler2 = {})
         : ai(std::move(handler))
     {
         if (!dir.isValid() || !ai.listen() || !store.open(dir.filePath(QStringLiteral("t.db"))))
@@ -433,7 +454,19 @@ struct Fixture
             return;
         backends[0].name = QStringLiteral("Fake");
         backends[0].baseUrl = ai.baseUrl();
-        backends[1].enabled = false;
+        if (handler2)
+        {
+            ai2 = std::make_unique<FakeOpenAi>(std::move(handler2));
+            if (!ai2->listen())
+                return;
+            backends[1].enabled = true;
+            backends[1].name = QStringLiteral("Second");
+            backends[1].baseUrl = ai2->baseUrl();
+        }
+        else
+        {
+            backends[1].enabled = false;
+        }
         store.upsertBackend(backends[0]);
         store.upsertBackend(backends[1]);
         store.setSetting(QStringLiteral("current_backend"), backends[0].id);
@@ -459,6 +492,10 @@ struct Fixture
 
         mcp = std::make_unique<McpController>(&host, &store);
         settings = std::make_unique<SettingsController>(&store, &client);
+        // The free-slot check makes a send wait for a probe before the request
+        // goes out; tests that are not about it keep the old, synchronous
+        // timing. The tests that are turn the preference on themselves.
+        settings->setSuggestFreeBackend(false);
         if (!waitFor([this]() { return !settings->loadingModels() && !settings->currentModel().isEmpty(); }))
             return;
         projects = std::make_unique<ProjectController>(&store);
@@ -476,7 +513,10 @@ struct Fixture
     {
         chat->setComposerText(text);
         chat->send();
-        return waitFor([this]() { return !chat->streaming(); });
+        // A send may first wait on the free-slot check, or its offer; the
+        // reply is only done once that has settled and any stream has ended.
+        return waitFor([this]()
+                       { return !chat->streaming() && !chat->sendGatePending() && !chat->backendSuggestOpen(); });
     }
 
     QStringList roles() const
@@ -2359,6 +2399,108 @@ private slots:
         QCOMPARE(f.ai.paths.last(), QStringLiteral("/api/chat"));
         QCOMPARE(f.ai.requests.last().value(QStringLiteral("stream")).toBool(true), false);
         QVERIFY(f.ai.requests.last().value(QStringLiteral("options")).toObject().contains(QStringLiteral("num_ctx")));
+    }
+
+    // -- The free-slot offer --------------------------------------------------------
+
+    void noSlotProbeWhenThePreferenceIsOff()
+    {
+        Fixture f([](int, const QJsonObject &) { return FakeOpenAi::text(QStringLiteral("ok")); });
+        QVERIFY(f.ok);
+        SettingsController &s = *f.settings;
+        // The QSettings file is shared by every test here, so put the default
+        // back: the preference is on by default.
+        struct Reset
+        {
+            SettingsController &s;
+            ~Reset()
+            {
+                s.setSuggestFreeBackend(true);
+            }
+        } reset{s};
+        s.setSuggestFreeBackend(false);
+        f.chat->newChat();
+        QVERIFY(f.say(QStringLiteral("hi")));
+        QCOMPARE(f.ai.slotRequests, 0);
+        QCOMPARE(f.ai.paths, QStringList{QStringLiteral("/v1/chat/completions")});
+    }
+
+    void anOllamaBackendIsNeverProbed()
+    {
+        Fixture f([](int, const QJsonObject &) { return FakeOpenAi::text(QStringLiteral("ok")); });
+        QVERIFY(f.ok);
+        f.settings->setSuggestFreeBackend(true);
+        f.ai.ollama = true;
+        f.settings->refreshModels();
+        QVERIFY(waitFor([&]() { return f.settings->backendIsOllama(f.settings->currentBackendId()); }));
+        f.chat->newChat();
+        QVERIFY(f.say(QStringLiteral("hi")));
+        QCOMPARE(f.ai.slotRequests, 0);
+        QCOMPARE(f.ai.paths, QStringList{QStringLiteral("/api/chat")});
+    }
+
+    void aBusyServerOffersAFreeOneAndTheChatStaysThere()
+    {
+        Fixture f([](int, const QJsonObject &) { return FakeOpenAi::text(QStringLiteral("first")); },
+                  {},
+                  [](int, const QJsonObject &) { return FakeOpenAi::text(QStringLiteral("second")); });
+        QVERIFY(f.ok);
+        f.settings->setSuggestFreeBackend(true);
+        f.ai.slotStatus = 503;
+        const QString secondId = f.store.backends()[1].id;
+        f.chat->newChat();
+        f.chat->setComposerText(QStringLiteral("hi"));
+        QVERIFY(f.chat->send());
+        QVERIFY(waitFor([&]() { return f.chat->backendSuggestOpen(); }));
+        QCOMPARE(f.ai.slotRequests, 1);
+        QCOMPARE(f.ai2->slotRequests, 1);
+        QCOMPARE(f.chat->backendSuggestOptions().size(), 1);
+        const QVariantMap opt = f.chat->backendSuggestOptions()[0].toMap();
+        QCOMPARE(opt.value(QStringLiteral("backendId")).toString(), secondId);
+        QVERIFY(opt.value(QStringLiteral("label")).toString().contains(f.store.backend(secondId).name));
+        f.chat->chooseBackendSuggestion(secondId);
+        QVERIFY(waitFor([&]() { return !f.chat->streaming(); }));
+        QCOMPARE(f.ai.requests.size(), 0);
+        QCOMPARE(f.ai2->requests.size(), 1);
+        QCOMPARE(f.settings->currentBackendId(), secondId);
+        // The chat keeps the server it was moved to.
+        QVERIFY(waitFor([&]() { return f.store.conversation(f.chat->conversationId()).backendId == secondId; }));
+    }
+
+    void dismissingTheOfferSendsOnTheBusyServer()
+    {
+        Fixture f([](int, const QJsonObject &) { return FakeOpenAi::text(QStringLiteral("first")); },
+                  {},
+                  [](int, const QJsonObject &) { return FakeOpenAi::text(QStringLiteral("second")); });
+        QVERIFY(f.ok);
+        f.settings->setSuggestFreeBackend(true);
+        f.ai.slotStatus = 503;
+        f.chat->newChat();
+        f.chat->setComposerText(QStringLiteral("hi"));
+        QVERIFY(f.chat->send());
+        QVERIFY(waitFor([&]() { return f.chat->backendSuggestOpen(); }));
+        f.chat->dismissBackendSuggestion();
+        QVERIFY(waitFor([&]() { return !f.chat->streaming(); }));
+        QVERIFY(!f.chat->backendSuggestOpen());
+        QCOMPARE(f.ai.requests.size(), 1); // queued on the busy server, which answers
+        QCOMPARE(f.ai2->requests.size(), 0);
+        QCOMPARE(f.chat->messages()->all().last().content, QStringLiteral("first"));
+    }
+
+    void aServerWithoutSlotSupportSendsAsToday()
+    {
+        Fixture f([](int, const QJsonObject &) { return FakeOpenAi::text(QStringLiteral("ok")); });
+        QVERIFY(f.ok);
+        f.settings->setSuggestFreeBackend(true);
+        f.ai.slotStatus = 501;
+        f.chat->newChat();
+        f.chat->setComposerText(QStringLiteral("hi"));
+        QVERIFY(f.chat->send());
+        QVERIFY(waitFor([&]() { return f.ai.requests.size() == 1 && !f.chat->streaming(); }));
+        QCOMPARE(f.ai.slotRequests, 1);
+        QVERIFY(!f.chat->backendSuggestOpen());
+        QCOMPARE(f.ai.paths, QStringList{QStringLiteral("/v1/chat/completions")});
+        QCOMPARE(f.chat->messages()->all().last().content, QStringLiteral("ok"));
     }
 
     // -- Commands and skills ------------------------------------------------------

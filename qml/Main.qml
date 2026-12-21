@@ -419,4 +419,5 @@ ApplicationWindow {
 
     SettingsSheet { id: settingsSheet }
     PermissionDialog {}
+    BackendSuggestDialog {}
 }

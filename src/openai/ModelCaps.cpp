@@ -128,6 +128,16 @@ QUrl llamaPropsUrl(const QString &baseUrl)
     return QUrl(u + QStringLiteral("/props"));
 }
 
+QUrl llamaSlotsUrl(const QString &baseUrl)
+{
+    QString u = OpenAiClient::normalizeBaseUrl(baseUrl);
+    if (u.endsWith(QLatin1String("/v1")))
+    {
+        u.chop(3);
+    }
+    return QUrl(u + QStringLiteral("/slots?fail_on_no_slot=1"));
+}
+
 TemplateEfforts templateEffortsFromLlamaProps(const QByteArray &json)
 {
     const QJsonObject root = QJsonDocument::fromJson(json).object();

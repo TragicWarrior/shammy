@@ -38,6 +38,7 @@
 #include <QUrl>
 #include <QVariant>
 #include <QWindow>
+#include <utility>
 
 static const char *kSystem = R"(You are Shammy, a local desktop assistant talking to a model served over an OpenAI-compatible API (Ollama, llama.cpp, or similar).
 
@@ -172,6 +173,7 @@ ChatController::ChatController(Store *store, OpenAiClient *client, McpController
     connect(m_client, &OpenAiClient::usage, this, &ChatController::onUsage);
     connect(m_client, &OpenAiClient::completed, this, &ChatController::onCompactCompleted);
     connect(m_client, &OpenAiClient::completeFailed, this, &ChatController::onCompactFailed);
+    connect(m_client, &OpenAiClient::slotsProbed, this, &ChatController::onSlotsProbed);
     connect(m_settings, &SettingsController::contextSizeChanged, this, &ChatController::contextUsageChanged);
     connect(m_store, &Store::conversationsChanged, this, &ChatController::reloadHistory);
     connect(m_projects, &ProjectController::currentProjectIdChanged, this, [this]()
@@ -1514,6 +1516,12 @@ bool ChatController::send()
 {
     if (m_streaming || m_compacting)
         return false;
+    if (m_sendGatePending || m_slotPromptOpen)
+    {
+        // A send is already waiting on the free-slot check, or its offer is
+        // open; nothing new goes out until that settles.
+        return false;
+    }
     QString text = m_composer.trimmed();
     const Compact::Command cmd = Compact::parseCommand(text);
     if (cmd.passthrough)
@@ -1610,6 +1618,20 @@ bool ChatController::send()
     m_finalWriteAttempts = 0;
     m_imageShown = false;
 
+    if (gateOnFreeBackend())
+    {
+        return true;
+    }
+    sendTail();
+    return true;
+}
+
+// The tail of send(): the pre-send compaction check, then the reply. Called
+// directly when no free-slot check is pending, and once the check (and its
+// offer, if any) has settled.
+void ChatController::sendTail()
+{
+    m_sendGatePending = false;
     // A chat that is already over the model's window — an imported one, most
     // often — compacts before the prompt goes out, not after a failed reply.
     // The user message was stored above and the plan keeps the newest user
@@ -1629,11 +1651,150 @@ bool ChatController::send()
         if (compacting())
         {
             m_pendingSend = true;
-            return true;
+            return;
         }
     }
     startGeneration();
+}
+
+// Asks the chat's server whether it has a free slot before the request goes
+// out. Ollama has no slots to check and is left alone. Returns true when the
+// send must wait for onSlotsProbed() (and its offer) before sendTail().
+bool ChatController::gateOnFreeBackend()
+{
+    if (!m_settings->suggestFreeBackend())
+    {
+        return false;
+    }
+    const Backend b = m_store->backend(m_settings->currentBackendId());
+    if (b.id.isEmpty() || b.baseUrl.trimmed().isEmpty() || m_settings->backendIsOllama(b.id))
+    {
+        return false;
+    }
+    m_sendGatePending = true;
+    m_slotConvId = m_convId;
+    m_slotGateBackendId = b.id;
+    m_slotModel = m_settings->currentModel();
+    m_slotBusyLabel = m_settings->backendPickerLabel(b.id, m_slotModel);
+    m_client->probeSlots(b.id, b.baseUrl, b.apiKey);
     return true;
+}
+
+// One probe answer. While m_slotAsked is 0 the answer is the chat's own
+// server; a free (or uncheckable) one lets the send go out at once. A busy
+// one fans out to the other enabled servers listing the same model, and the
+// offer opens once every one of them has answered.
+void ChatController::onSlotsProbed(const QString &backendId, OpenAiClient::SlotStatus status)
+{
+    if (!m_sendGatePending)
+    {
+        return;
+    }
+    if (m_convId != m_slotConvId)
+    {
+        // The chat moved on while the check ran; the held send is dropped.
+        closeBackendSuggestion();
+        return;
+    }
+    if (m_slotAsked == 0)
+    {
+        if (status != OpenAiClient::SlotBusy)
+        {
+            // Free, or the server cannot say: send as today.
+            sendTail();
+            return;
+        }
+        m_slotCandidates = m_settings->backendsListing(m_slotModel, m_slotGateBackendId);
+        if (m_slotCandidates.isEmpty())
+        {
+            // Nothing to offer: the busy server queues the request.
+            sendTail();
+            return;
+        }
+        m_slotAsked = m_slotCandidates.size();
+        m_slotFree.clear();
+        for (const QVariant &v : std::as_const(m_slotCandidates))
+        {
+            const QVariantMap opt = v.toMap();
+            const QString id = opt.value(QStringLiteral("backendId")).toString();
+            const Backend b = m_store->backend(id);
+            m_client->probeSlots(id, b.baseUrl, b.apiKey);
+        }
+        return;
+    }
+    if (status == OpenAiClient::SlotFree)
+    {
+        m_slotFree.insert(backendId);
+    }
+    if (--m_slotAsked == 0)
+    {
+        offerOrSend();
+    }
+}
+
+// After every offered server has answered: the offer when one has a free
+// slot, otherwise the send goes out on the busy server and queues.
+void ChatController::offerOrSend()
+{
+    m_sendGatePending = false;
+    QVariantList free;
+    for (const QVariant &v : std::as_const(m_slotCandidates))
+    {
+        const QVariantMap opt = v.toMap();
+        if (m_slotFree.contains(opt.value(QStringLiteral("backendId")).toString()))
+        {
+            free.append(v);
+        }
+    }
+    if (free.isEmpty())
+    {
+        sendTail();
+        return;
+    }
+    m_slotOptions = free;
+    m_slotPromptOpen = true;
+    emit backendSuggestChanged();
+}
+
+// The offer's buttons. The check reserved nothing: if the chosen server is
+// busy when the request starts, the server's own answer stands and the offer
+// does not open again.
+void ChatController::chooseBackendSuggestion(const QString &backendId)
+{
+    if (!m_slotPromptOpen)
+    {
+        return;
+    }
+    m_slotPromptOpen = false;
+    emit backendSuggestChanged();
+    m_settings->setCurrentBackendModel(backendId, m_slotModel);
+    sendTail();
+}
+
+void ChatController::dismissBackendSuggestion()
+{
+    if (!m_slotPromptOpen)
+    {
+        return;
+    }
+    m_slotPromptOpen = false;
+    emit backendSuggestChanged();
+    sendTail();
+}
+
+void ChatController::closeBackendSuggestion()
+{
+    m_sendGatePending = false;
+    m_slotPromptOpen = false;
+    m_slotConvId.clear();
+    m_slotGateBackendId.clear();
+    m_slotModel.clear();
+    m_slotBusyLabel.clear();
+    m_slotCandidates.clear();
+    m_slotFree.clear();
+    m_slotAsked = 0;
+    m_slotOptions.clear();
+    emit backendSuggestChanged();
 }
 
 // The pending attachments as text for the message, sized to the context window
@@ -2674,6 +2835,13 @@ void ChatController::onFailed(const QString &err)
 
 void ChatController::stop()
 {
+    if (m_sendGatePending || m_slotPromptOpen)
+    {
+        // Stopped while a send waited on the free-slot check, or while its
+        // offer was open: the check is dropped and nothing goes out.
+        closeBackendSuggestion();
+        return;
+    }
     // An upscale is not part of a chat reply, so cancel it even when nothing
     // is streaming. The failed handler clears the progress line.
     if (m_imageUpscaleRunning)

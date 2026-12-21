@@ -34,6 +34,17 @@ public:
                               const QString &backendId);
     // Asks whether the server is Ollama (it alone answers /api/version).
     void detectOllama(const QString &baseUrl, const QString &apiKey, const QString &backendId);
+    // What llama.cpp's /slots?fail_on_no_slot=1 says about free slots. This
+    // only reads: nothing is reserved by a free answer.
+    enum SlotStatus
+    {
+        SlotFree,     // 200: a slot is free
+        SlotBusy,     // 503: every slot is busy
+        SlotDisabled, // 501: the server has no slot support (--no-slots)
+        SlotUnknown   // anything else: a network error, a 404, an odd code
+    };
+    Q_ENUM(SlotStatus)
+    void probeSlots(const QString &backendId, const QString &baseUrl, const QString &apiKey);
     void streamChat(const ChatRequest &req);
     void completeChat(const ChatRequest &req);
     void abort();
@@ -47,6 +58,7 @@ signals:
     void loadedContextProbed(const QString &backendId, const QString &model, int context);
     void templateEffortsProbed(const QString &backendId, const QString &model,
                                const QStringList &levels);
+    void slotsProbed(const QString &backendId, OpenAiClient::SlotStatus status);
     void modelProbed(const QString &model, bool vision, bool tools, bool thinking, bool audio,
                      bool advertised);
     void chunk(const QString &text);

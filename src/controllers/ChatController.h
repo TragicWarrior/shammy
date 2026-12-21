@@ -78,6 +78,12 @@ class ChatController : public QObject
     Q_PROPERTY(QString permissionArgs READ permissionArgs NOTIFY permissionChanged)
     // "mcp", or "shell" for a command line (permissionArgs is then the command).
     Q_PROPERTY(QString permissionKind READ permissionKind NOTIFY permissionChanged)
+    // Send-time offer when the chat's llama.cpp server has no free slot: the
+    // other enabled servers that list the same model and answered with a free
+    // slot. Dismissing sends on the busy server, which queues the request.
+    Q_PROPERTY(bool backendSuggestOpen READ backendSuggestOpen NOTIFY backendSuggestChanged)
+    Q_PROPERTY(QString backendSuggestBusy READ backendSuggestBusy NOTIFY backendSuggestChanged)
+    Q_PROPERTY(QVariantList backendSuggestOptions READ backendSuggestOptions NOTIFY backendSuggestChanged)
     Q_PROPERTY(QString searchQuery READ searchQuery WRITE setSearchQuery NOTIFY searchQueryChanged)
     Q_PROPERTY(QString emptyHint READ emptyHint NOTIFY emptyHintChanged)
     Q_PROPERTY(QString thinkingMode READ thinkingMode WRITE setThinkingMode NOTIFY thinkingModeChanged)
@@ -154,6 +160,11 @@ public:
     QString permissionServer() const { return m_permServer; }
     QString permissionArgs() const { return m_permArgs; }
     QString permissionKind() const { return m_permKind; }
+    bool backendSuggestOpen() const { return m_slotPromptOpen; }
+    QString backendSuggestBusy() const { return m_slotBusyLabel; }
+    QVariantList backendSuggestOptions() const { return m_slotOptions; }
+    // True while a send waits on the free-slot check or its offer is open.
+    bool sendGatePending() const { return m_sendGatePending || m_slotPromptOpen; }
     QString searchQuery() const { return m_search; }
     void setSearchQuery(const QString &q);
     QString emptyHint() const;
@@ -205,6 +216,10 @@ public:
     // project changes; reloadHistory() keeps the list current.
     Q_INVOKABLE void setExpandedProject(const QString &projectId);
     Q_INVOKABLE void resolvePermission(const QString &decision);
+    // The offer's buttons: send this turn on the chosen server (the chat keeps
+    // it), or send on the busy one, which queues the request.
+    Q_INVOKABLE void chooseBackendSuggestion(const QString &backendId);
+    Q_INVOKABLE void dismissBackendSuggestion();
     Q_INVOKABLE void openArtifact(const QString &identifier);
     Q_INVOKABLE QVariantList artifactsForMessage(const QString &messageId) const;
     Q_INVOKABLE void openCurrentArtifactInBrowser();
@@ -244,6 +259,7 @@ signals:
     void currentArtifactVersionChanged();
     void currentArtifactPreviewUrlChanged();
     void permissionChanged();
+    void backendSuggestChanged();
     void searchQueryChanged();
     void emptyHintChanged();
     void thinkingModeChanged();
@@ -340,6 +356,17 @@ private:
     void finishCompacting();
     // Sends the prompt that send() held back while the pre-send compaction ran.
     void resumePendingSend();
+    // The tail of send(): the pre-send compaction check, then the reply. Runs
+    // once the free-slot check has settled (or was skipped).
+    void sendTail();
+    // Asks the chat's server for a free slot before the request goes out. True
+    // when the send must wait for slotsProbed() (or its offer) before sendTail.
+    bool gateOnFreeBackend();
+    void onSlotsProbed(const QString &backendId, OpenAiClient::SlotStatus status);
+    // After every offered server has answered: the dialog when one has a free
+    // slot, otherwise the send goes out on the busy server and queues.
+    void offerOrSend();
+    void closeBackendSuggestion();
     void setCompactStatus(const QString &s);
     bool eventFilter(QObject *watched, QEvent *event) override;
     void setFileDropHover(bool v);
@@ -472,6 +499,20 @@ private:
     QString m_permServer;
     QString m_permArgs;
     QString m_permKind;
+    // Free-slot check gating a send, and its offer. The gated send belongs to
+    // m_slotConvId; a probe that answers after the chat moved on is dropped.
+    bool m_sendGatePending = false;
+    QString m_slotConvId;
+    QString m_slotGateBackendId;
+    QString m_slotModel;
+    QString m_slotBusyLabel;
+    QVariantList m_slotOptions;
+    // Offered servers, in picker order, and the ones that answered with a free
+    // slot. m_slotAsked counts the answers still owed.
+    QVariantList m_slotCandidates;
+    QSet<QString> m_slotFree;
+    int m_slotAsked = 0;
+    bool m_slotPromptOpen = false;
     // Approved with "Once": lets the call that is retried right after through.
     bool m_permOnce = false;
     QString m_permToolId;

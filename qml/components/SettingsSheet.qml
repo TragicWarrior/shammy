@@ -35,6 +35,7 @@ Popup {
         property bool enableArtifacts: true
         property bool includeLocalTime: true
         property bool shellEnabled: false
+        property bool suggestFreeBackend: true
         property string officeBinaryPath: ""
         property string pdftotextBinaryPath: ""
         property int compactionThreshold: 80
@@ -59,6 +60,7 @@ Popup {
         draft.enableArtifacts = settings.enableArtifacts
         draft.includeLocalTime = settings.includeLocalTime
         draft.shellEnabled = settings.shellEnabled
+        draft.suggestFreeBackend = settings.suggestFreeBackend
         root.skillList = settings.skillsSnapshot()
         draft.officeBinaryPath = settings.officeBinaryPath
         if (officePathField)
@@ -96,6 +98,7 @@ Popup {
         settings.enableArtifacts = draft.enableArtifacts
         settings.includeLocalTime = draft.includeLocalTime
         settings.shellEnabled = draft.shellEnabled
+        settings.suggestFreeBackend = draft.suggestFreeBackend
         settings.officeBinaryPath = draft.officeBinaryPath
         settings.pdftotextBinaryPath = draft.pdftotextBinaryPath
         settings.compactionThreshold = draft.compactionThreshold
@@ -801,6 +804,26 @@ Popup {
                                                          apiKey: "",
                                                          enabled: true
                                                      })
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 24
+                            Layout.rightMargin: 24
+                            radius: 12
+                            color: Theme.panel
+                            implicitHeight: slotRow.height + 24
+                            SettingsToggleRow {
+                                id: slotRow
+                                x: 16
+                                y: 12
+                                width: parent.width - 32
+                                title: "Suggest a free server when this one is busy"
+                                help: "Before a send, a llama.cpp server is asked for a free slot. When it has none, other enabled servers that list the same model "
+                                      + "and have one are offered. Off sends as usual. Ollama is never checked."
+                                checked: draft.suggestFreeBackend
+                                onToggled: draft.suggestFreeBackend = !draft.suggestFreeBackend
                             }
                         }
 

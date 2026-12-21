@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(shammy VERSION 0.18.0 LANGUAGES CXX)
+project(shammy VERSION 0.19.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -131,6 +131,7 @@ set(QML_FILES
     qml/components/SelectableMarkdown.qml
     qml/components/TableBlock.qml
     qml/components/PermissionDialog.qml
+    qml/components/BackendSuggestDialog.qml
     qml/components/SettingsSheet.qml
     qml/components/ThemedMenu.qml
     qml/components/ThemedMenuItem.qml

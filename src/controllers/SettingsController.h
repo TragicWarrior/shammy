@@ -59,6 +59,9 @@ class SettingsController : public QObject
     Q_PROPERTY(bool includeLocalTime READ includeLocalTime WRITE setIncludeLocalTime NOTIFY includeLocalTimeChanged)
     // Lets the model run commands (run_command), each one approved by the user. Off by default.
     Q_PROPERTY(bool shellEnabled READ shellEnabled WRITE setShellEnabled NOTIFY shellEnabledChanged)
+    // On: before a send, a llama.cpp server is asked for a free slot, and when it
+    // has none, other enabled servers listing the same model are offered.
+    Q_PROPERTY(bool suggestFreeBackend READ suggestFreeBackend WRITE setSuggestFreeBackend NOTIFY suggestFreeBackendChanged)
     Q_PROPERTY(QString skillsFolder READ skillsFolder CONSTANT)
     Q_PROPERTY(QString skillsShellName READ skillsShellName CONSTANT)
     Q_PROPERTY(QString officeBinaryPath READ officeBinaryPath WRITE setOfficeBinaryPath NOTIFY officeBinaryPathChanged)
@@ -189,6 +192,14 @@ public:
     void setIncludeLocalTime(bool v);
     bool shellEnabled() const { return m_shellEnabled; }
     void setShellEnabled(bool v);
+    bool suggestFreeBackend() const { return m_suggestFreeBackend; }
+    void setSuggestFreeBackend(bool v);
+    // The enabled backends that list `model`, each as {backendId, label}, with
+    // `label` naming the server the way the model picker does. `excludeId` and
+    // Ollama servers are left out; Ollama has no slots to check.
+    QVariantList backendsListing(const QString &model, const QString &excludeId) const;
+    // How `backendId` and `model` are named together in the model picker.
+    QString backendPickerLabel(const QString &backendId, const QString &model) const;
     QString skillsFolder() const;
     QString skillsShellName() const;
     // The installed skills, read afresh: [{name, description, folder}].
@@ -288,6 +299,7 @@ signals:
     void enableArtifactsChanged();
     void includeLocalTimeChanged();
     void shellEnabledChanged();
+    void suggestFreeBackendChanged();
     void officeBinaryPathChanged();
     void pdftotextBinaryPathChanged();
     void compactionThresholdChanged();
@@ -350,6 +362,7 @@ private:
     bool m_enableArtifacts = true;
     bool m_includeLocalTime = true;
     bool m_shellEnabled = false;
+    bool m_suggestFreeBackend = true;
     QString m_officeBinaryPath;
     QString m_pdftotextBinaryPath;
     int m_compactionThreshold = 80;
