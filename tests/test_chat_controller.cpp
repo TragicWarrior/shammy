@@ -1688,6 +1688,55 @@ private slots:
         QVERIFY(f.chat->privateSession());
     }
 
+    void privateChatStartsWithThinkingOff()
+    {
+        const QString model = QStringLiteral("test-model");
+        struct Clear
+        {
+            QString backend;
+            QString model;
+            ~Clear()
+            {
+                QSettings qs;
+                const QString tail = backend + QLatin1Char('/') + model;
+                qs.remove(QStringLiteral("modelThinkDefault/") + tail);
+                qs.remove(QStringLiteral("modelCapsUser/") + tail + QStringLiteral("/thinking"));
+                qs.sync();
+            }
+        } clear{QString(), model};
+
+        Fixture f(numbered);
+        QVERIFY(f.ok);
+        SettingsController &s = *f.settings;
+        clear.backend = s.currentBackendId();
+        s.setModelThinking(true);
+        s.setDefaultThinkingFor(clear.backend, model, QStringLiteral("high"));
+
+        f.chat->newChat();
+        QCOMPARE(f.chat->thinkingMode(), QStringLiteral("high"));
+
+        f.chat->newPrivateChat();
+        QVERIFY(f.chat->privateSession());
+        QCOMPARE(f.chat->thinkingMode(), QString());
+        QCOMPARE(f.chat->activeThinkingMode(), QString());
+        QVERIFY(f.say(QStringLiteral("quick")));
+        QCOMPARE(f.ai.requests.last().value(QStringLiteral("reasoning_effort")).toString(),
+                 QStringLiteral("none"));
+
+        // Still switchable for this session. Nothing is written, because a
+        // private chat is not stored.
+        f.chat->setThinkingMode(QStringLiteral("high"));
+        QCOMPARE(f.chat->activeThinkingMode(), QStringLiteral("high"));
+        QVERIFY(f.say(QStringLiteral("with thinking")));
+        QCOMPARE(f.ai.requests.last().value(QStringLiteral("reasoning_effort")).toString(),
+                 QStringLiteral("high"));
+        QVERIFY(f.store.conversations().isEmpty());
+
+        f.chat->newChat();
+        QVERIFY(!f.chat->privateSession());
+        QCOMPARE(f.chat->thinkingMode(), QStringLiteral("high"));
+    }
+
     // -- Saved chats: same operations, deleted by id ----------------------------
 
     void savedRegenerateAndEdit()
