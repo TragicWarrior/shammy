@@ -883,7 +883,20 @@ void ChatController::beginSession(bool priv)
     m_sessionAllow.clear();
     m_permOnce = false;
     m_permOpen = false;
-    applyDefaultThinking();
+    // A private chat is a quick answer that is not kept, so it starts with
+    // thinking off. A saved chat takes the model's default.
+    if (priv)
+    {
+        if (!m_thinkingMode.isEmpty())
+        {
+            m_thinkingMode.clear();
+            emit thinkingModeChanged();
+        }
+    }
+    else
+    {
+        applyDefaultThinking();
+    }
     emit conversationChanged();
     emit permissionChanged();
     emit emptyHintChanged();
